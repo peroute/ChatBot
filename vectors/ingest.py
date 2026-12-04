@@ -319,9 +319,56 @@ def _split_into_units(text: str) -> list[str]:
     return units
 
 
+# The KB introduces each topic with "If asked questions about <topic>, answer
+# with". These lines are the document's real section markers.
+_TOPIC_MARKER = re.compile(r"^if\s+asked\s+(?:questions?\s+)?about\b", re.IGNORECASE)
+
+
+def _is_topic_marker(unit: str) -> bool:
+    return bool(_TOPIC_MARKER.match(unit.strip()))
+
+
+def _keep_short_topic_blocks_whole(units: list[str]) -> list[str]:
+    """Merge a short topic block into a single unit.
+
+    Directory-style answers (for example the Grad+ Online Student Advocate list)
+    are runs of short title-case lines: an advocate's name, "Online+ Master
+    Programs", the program names, "Contact Ana". The heading heuristic treats
+    each of those as its own section, which separates every name from the
+    programs it covers and discards names short enough to fall under the
+    near-empty-chunk filter. A block that fits in one chunk and has no FAQ
+    question of its own is kept together instead, so the relationships survive.
+    Larger blocks and FAQ blocks are left to the normal per-question chunking.
+    """
+    result: list[str] = []
+    i = 0
+    while i < len(units):
+        if not _is_topic_marker(units[i]):
+            result.append(units[i])
+            i += 1
+            continue
+        end = i + 1
+        while end < len(units) and not _is_topic_marker(units[end]):
+            end += 1
+        block = units[i:end]
+        body = block[1:]
+        fits = sum(_token_count(u) for u in block) <= CHUNK_TOKENS
+        has_faq_question = any(
+            u.strip().endswith("?") or u.startswith("[SECTION] ") for u in body
+        )
+        if len(block) > 1 and fits and not has_faq_question:
+            result.append("\n".join(block))
+        else:
+            result.extend(block)
+        i = end
+    return result
+
+
 def _is_hard_section_boundary(unit: str) -> bool:
     clean = unit.strip()
     if clean.startswith("[SECTION] "):
+        return True
+    if _is_topic_marker(clean):
         return True
     # FAQ questions are reliable semantic boundaries even when the source DOCX
     # does not assign heading styles to them.
@@ -331,7 +378,7 @@ def _is_hard_section_boundary(unit: str) -> bool:
 
 
 def chunk_text_with_sections(text: str) -> tuple[list[str], list[str]]:
-    units = _split_into_units(text)
+    units = _keep_short_topic_blocks_whole(_split_into_units(text))
     chunks: list[str] = []
     chunk_sections: list[str] = []   # section active when each chunk was started
     current_units: list[str] = []
@@ -352,7 +399,8 @@ def chunk_text_with_sections(text: str) -> tuple[list[str], list[str]]:
             next_chunk_section = ""
 
         if _detect_heading(unit) or hard_boundary:
-            current_section = clean_unit
+            # A merged topic block spans several lines; its marker line names it.
+            current_section = clean_unit.splitlines()[0].strip()
             if not current_units:
                 next_chunk_section = current_section
 
@@ -389,6 +437,10 @@ def chunk_text_with_sections(text: str) -> tuple[list[str], list[str]]:
         # price, deadline, or one-step instruction). Discard only near-empty
         # structural fragments.
         if _token_count(chunk) <= 3:
+            continue
+        # A marker line whose block was too long to keep whole carries no
+        # answer by itself; its content follows in the next chunks.
+        if _is_topic_marker(chunk) and len(chunk.strip().splitlines()) == 1:
             continue
         if section and not chunk.strip().startswith(section):
             chunk = f"{section}\n\n{chunk}"
