@@ -425,6 +425,33 @@ class GroundingAndChunkingTests(unittest.TestCase):
         first = next(chunk for chunk in chunks if "Example One" in chunk)
         self.assertNotIn("portfolio", first)
 
+    def test_short_directory_topic_keeps_names_with_their_programs(self):
+        text = (
+            "Apply (opens in new tab)\n"
+            "If asked questions about Who is my Online Student Advocate, answer with\n"
+            "With Texas Tech Grad+, your Online Student Advocate is based upon your major.\n"
+            "Table of Contents\n"
+            "Ana Martinez\n"
+            "Online+ Master Programs\n"
+            "Master of Science in Leadership Studies\n"
+            "Contact Ana\n"
+            "Letisha Hinojosa\n"
+            "Online+ Master Programs\n"
+            "Master of Education in School Counseling\n"
+            "Contact Letisha\n"
+            "If asked questions about PROGRAM STRUCTURE & FORMAT, answer with\n"
+            "What is the 8-week Online+ model?\n"
+            "Courses run in 8-week terms.\n"
+        )
+        chunks, _ = chunk_text_with_sections(text)
+        advocates = next(chunk for chunk in chunks if "Ana Martinez" in chunk)
+        self.assertIn("Grad+", advocates)
+        self.assertIn("Leadership Studies", advocates)
+        self.assertIn("Letisha Hinojosa", advocates)
+        self.assertNotIn("Apply (opens in new tab)", advocates)
+        self.assertNotIn("8-week", advocates)
+        self.assertFalse(any(chunk.strip().startswith("If asked") and len(chunk.splitlines()) == 1 for chunk in chunks))
+
 
 if __name__ == "__main__":
     unittest.main()
