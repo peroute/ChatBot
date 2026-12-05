@@ -18,3 +18,12 @@ PUBLIC_API_BASE = os.getenv("KB_PUBLIC_API_BASE", "")              # absolute AP
 EXTRA_ORIGINS = [o.strip() for o in os.getenv("KB_EXTRA_ORIGINS", "").split(",") if o.strip()]
 GOOGLE_SERVICE_ACCOUNT_FILE = os.getenv("GOOGLE_SERVICE_ACCOUNT_FILE", "")
 USER_AGENT = "TTU-KB-Curation/1.0 (internal knowledge base crawler)"
+
+# Chatbot section: the chatbot's own Word document, watched for changes until the chatbot reads KB Curation instead.
+# KB_DOC_URL_<CHATBOT KEY, upper case, - as _> = its SharePoint link (the same links the chatbot uses), e.g. KB_DOC_URL_K12.
+KB_DOC_WATCH_MINUTES = int(os.getenv("KB_DOC_WATCH_MINUTES", "15"))    # 0 = never check on a schedule
+CHATBOT_FEED_TOKEN = os.getenv("CHATBOT_FEED_TOKEN", "")               # the live chatbot reads the published chatbot KB with this; empty = feed off
+
+
+def kb_doc_url(bot_key: str) -> str:
+    return os.getenv("KB_DOC_URL_" + bot_key.upper().replace("-", "_"), "").strip()

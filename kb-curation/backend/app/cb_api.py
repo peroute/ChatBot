@@ -2,20 +2,23 @@
 from __future__ import annotations
 
 import re
+import secrets
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response
 from pydantic import BaseModel
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from . import chatbot_kb as cb, docgen
 from .cb_docx import DocError
+from .config import CHATBOT_FEED_TOKEN
 from .db import get_db
 from .diffing import word_diff
-from .models import Activity, CbCategory, CbEntry, CbEntryEvent, CbVersion, Chatbot, SnArticle, SnCategory, User
+from .models import Activity, CbCategory, CbEntry, CbEntryEvent, CbSource, CbVersion, Chatbot, SnArticle, SnCategory, User
 from .users import actor, allowed_cats, current_user
 
 router = APIRouter(dependencies=[Depends(current_user)])
+feed = APIRouter()   # for the live chatbot, not for people: guarded by CHATBOT_FEED_TOKEN instead of a sign-in
 MAX_DOC = 25 * 1024 * 1024
 
 
@@ -88,7 +91,7 @@ def overview(bot: Chatbot = Depends(get_bot), user: User = Depends(current_user)
             "categories": db.scalar(select(func.count()).select_from(CbCategory).where(CbCategory.chatbot_id == bot.id)) or 0,
             "imported": {"at": imp.created_at, "by": imp.actor, **(imp.detail or {})} if imp else None,
             "published": {"number": v.number, "created_at": v.created_at, "created_by": v.created_by} if v else None,
-            "unpublished": len(d["changes"]), "is_admin": bool(user.is_admin)}
+            "unpublished": len(d["changes"]), "is_admin": bool(user.is_admin), "source": cb.source_state(db, bot)}
 
 
 @router.post("/api/chatbots/{key}/chatbot/import")
@@ -101,6 +104,29 @@ async def import_doc(request: Request, replace: bool = False, bot: Chatbot = Dep
     if len(data) > MAX_DOC:
         raise HTTPException(413, "The document is too large.")
     return guard(cb.import_document, db, bot, data, who, replace)
+
+
+@router.post("/api/chatbots/{key}/chatbot/check-document")
+def check_document(bot: Chatbot = Depends(admin_bot), who: str = Depends(actor), db: Session = Depends(get_db)):
+    """Look at the chatbot's Word document now; a changed document comes straight into the chatbot KB and is published."""
+    return guard(cb.check_document, db, bot, f"Chatbot document (checked by {who})")
+
+
+@router.get("/api/chatbots/{key}/chatbot/document")
+def document(bot: Chatbot = Depends(get_bot), db: Session = Depends(get_db)):
+    """The whole chatbot KB on one page: every category with its entries in full."""
+    cats = sorted(_cats(db, bot).values(), key=lambda c: (c.position, c.id))
+    rows = db.scalars(select(CbEntry).where(CbEntry.chatbot_id == bot.id, CbEntry.status == "live")).all()
+    arts = _articles_for(db, rows)
+    by: dict[int | None, list[CbEntry]] = {}
+    for e in sorted(rows, key=lambda e: (e.position, e.id)):
+        by.setdefault(e.category_id, []).append(e)
+    item = lambda e: {"id": e.id, "title": e.title, "content": e.content or "", "kind": e.p_kind, "revision": e.revision,
+                      "article": _article(arts.get(e.sn_article_id)), "updated_at": e.updated_at}
+    out = [{"id": c.id, "name": c.name, "links": len(c.sn_category_ids or []), "entries": [item(e) for e in by.get(c.id, [])]} for c in cats if by.get(c.id)]
+    if by.get(None):
+        out.append({"id": None, "name": cb.UNFILED, "links": 0, "entries": [item(e) for e in by[None]]})
+    return {"categories": out, "entries": len(rows)}
 
 
 @router.post("/api/chatbots/{key}/chatbot/sync")
@@ -294,6 +320,19 @@ def edit(eid: int, b: EditIn, bot: Chatbot = Depends(get_bot), who: str = Depend
     return entry(eid, bot, db)
 
 
+class TextIn(BaseModel):
+    title: str = ""
+    content: str
+
+
+@router.put("/api/chatbots/{key}/chatbot/entries/{eid}/text")
+def edit_text(eid: int, b: TextIn, bot: Chatbot = Depends(get_bot), who: str = Depends(actor), db: Session = Depends(get_db)):
+    """Change an entry's own text directly. It waits in "not published yet" until the next version."""
+    e = _entry(db, bot, eid)
+    guard(cb.edit_entry, db, e, b.title, b.content, who)
+    return {"id": e.id, "title": e.title, "content": e.content, "revision": e.revision, "kind": e.p_kind}
+
+
 class ActIn(BaseModel):
     note: str = ""
 
@@ -369,6 +408,52 @@ def export(format: str = "json", version: int | None = None, bot: Chatbot = Depe
         return Response(docgen.build_docx(f"{bot.name} Chatbot", v.number, when.strftime("%B %d, %Y"), v.items),
                         media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
                         headers={"Content-Disposition": f'attachment; filename="{name}.docx"'})
+    if format == "chatbot":                                # exactly the file the live chatbot is given
+        return Response(cb.chatbot_document(v), media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                        headers={"Content-Disposition": f'attachment; filename="{name}-as-the-chatbot-reads-it.docx"'})
     if format == "json":
         return docgen.build_json(f"{bot.key}-chatbot", f"{bot.name} Chatbot", v.number, when.isoformat(), v.items)
-    raise HTTPException(400, "format must be json, md or docx")
+    raise HTTPException(400, "format must be json, md, docx or chatbot")
+
+
+class FeedIn(BaseModel):
+    on: bool
+
+
+@router.put("/api/chatbots/{key}/chatbot/feed")
+def switch_feed(b: FeedIn, bot: Chatbot = Depends(admin_bot), who: str = Depends(actor), db: Session = Depends(get_db)):
+    return guard(cb.set_feed, db, bot, b.on, who)
+
+
+# ── the feed the live chatbot reads ───────────────────────────────────────────
+
+def feed_auth(x_feed_token: str | None = Header(default=None)) -> None:
+    if not CHATBOT_FEED_TOKEN:
+        raise HTTPException(403, "The feed is turned off on this server.")
+    if not x_feed_token or not secrets.compare_digest(x_feed_token, CHATBOT_FEED_TOKEN):
+        raise HTTPException(403, "Wrong feed token.")
+
+
+def _feed_state(db: Session, key: str) -> tuple[Chatbot, CbVersion | None, CbSource | None]:
+    bot = db.scalar(select(Chatbot).where(Chatbot.key == key))
+    if not bot:
+        raise HTTPException(404, "Chatbot not found")
+    return bot, cb.latest(db, bot), db.get(CbSource, bot.id)
+
+
+@feed.get("/api/chatbot-feed/{key}", dependencies=[Depends(feed_auth)])
+def feed_status(key: str, db: Session = Depends(get_db)):
+    """What the chatbot asks before each check: is the switch on, and which version is current."""
+    bot, v, src = _feed_state(db, key)
+    on = bool(src and src.feed_on and v)
+    return {"enabled": on, "version": v.number if v else None, "published_at": v.created_at if v else None,
+            "entries": len(v.items) if v else 0, "filename": (src.filename if src else None) or "document.docx"}
+
+
+@feed.get("/api/chatbot-feed/{key}/document", dependencies=[Depends(feed_auth)])
+def feed_document(key: str, db: Session = Depends(get_db)):
+    bot, v, src = _feed_state(db, key)
+    if not (src and src.feed_on and v):
+        raise HTTPException(409, "The switch is off for this chatbot.")
+    return Response(cb.chatbot_document(v), media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                    headers={"X-KB-Version": str(v.number)})

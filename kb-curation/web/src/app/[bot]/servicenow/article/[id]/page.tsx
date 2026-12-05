@@ -8,7 +8,7 @@ import type { SnArticle, SnArticleDetail } from "@/lib/sn";
 import { useBot } from "@/components/shell";
 import { Rich } from "@/components/rich";
 import { WordDiff } from "@/components/word-diff";
-import { Badge, Button, Card, ErrorNote, inputCls, Loading, Page, SnStateBadge, Tabs, useToast } from "@/components/ui";
+import { Badge, Button, Card, ErrorNote, inputCls, Loading, Modal, Page, SnStateBadge, Tabs, useToast } from "@/components/ui";
 import { cn, dateTime, shortUrl } from "@/lib/utils";
 import { useFrom } from "@/lib/url-state";
 
@@ -57,6 +57,7 @@ function Inner() {
   const [noting, setNoting] = useState(false);
   const [newFlag, setNewFlag] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
+  const [confirming, setConfirming] = useState<"discard" | "retire" | null>(null);
 
   const ids = queue.data?.articles.map((x) => x.id) ?? [];
   const idx = ids.indexOf(id);
@@ -77,6 +78,7 @@ function Inner() {
   if (!a) return <Page><Loading /></Page>;
 
   const act = async (action: Action) => {
+    setConfirming(null);
     setBusy(action);
     try {
       const r = await api<SnArticleDetail | { deleted: true }>(`/api/servicenow/articles/${a.id}/${action}`, { body: { note } });
@@ -114,12 +116,16 @@ function Inner() {
   const shownView = views.some((v) => v.value === view) ? view : views[0].value;
   const text = shownView === "old" ? oldText : shownView === "servicenow" ? a.sn_content : retiring ? a.approved?.content : a.content;
   const btn = (action: Action, Icon: typeof Check, variant?: "primary" | "danger") => (
-    <Button key={action} variant={variant} busy={busy === action} onClick={() => act(action)}><Icon className="size-3.5" /> {LABEL[action]}</Button>
+    <Button key={action} variant={variant} busy={busy === action} disabled={busy !== null} onClick={() => (action === "discard" || action === "retire" ? setConfirming(action) : act(action))}><Icon className="size-3.5" /> {LABEL[action]}</Button>
   );
   const buttons = stage === "review" ? [btn("send_back", Undo2), btn("discard", Trash2), btn("publish", Check, "primary")]
     : stage === "draft" ? [btn("discard", Trash2), btn("send_for_review", Send, "primary")]
     : retiring ? [btn("keep", RotateCcw), btn("retire", Archive, "danger")]
     : a.status === "retired" ? [btn("restore", RotateCcw)] : [];
+
+  const confirmText = confirming === "retire" ? { title: "Retire this article?", body: "It is taken out of use. It stays in the knowledge base as Retired and can be restored later.", go: "Retire" }
+    : a.approved ? { title: "Discard this change?", body: "The text waiting here is thrown away. The published article stays as it is.", go: "Discard" }
+    : { title: "Discard this article?", body: "It was never published, so discarding deletes it. This can't be undone.", go: "Delete it" };
 
   return (
     <Page wide>
@@ -232,6 +238,12 @@ function Inner() {
           )}
         </Card>
       </div>
+      {confirming && (
+        <Modal title={confirmText.title} onClose={() => setConfirming(null)}
+          footer={<><Button onClick={() => setConfirming(null)}>Cancel</Button><Button variant="danger" onClick={() => act(confirming)}>{confirmText.go}</Button></>}>
+          <p className="text-sm text-muted">{confirmText.body}</p>
+        </Modal>
+      )}
     </Page>
   );
 }

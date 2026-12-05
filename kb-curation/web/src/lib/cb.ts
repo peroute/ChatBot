@@ -23,7 +23,10 @@ export type CbOverview = {
   entries: number; follows_article: number; waiting: number; categories: number; is_admin: boolean; unpublished: number;
   imported: { at: string; by: string; entries?: number; matched?: number } | null;
   published: { number: number; created_at: string; created_by: string } | null;
+  source: { configured: boolean; watch_minutes: number; checked_at: string | null; changed_at: string | null; error: string | null; feed_on: boolean; feed_ready: boolean };
 };
+export type CbDocEntry = { id: number; title: string; content: string; kind: CbKind | null; revision: number; article: CbArticle | null; updated_at: string };
+export type CbDocument = { entries: number; categories: { id: number | null; name: string; links: number; entries: CbDocEntry[] }[] };
 export type CbDraft = { base_version: number | null; next_version: number; changes: Change[]; counts: { added: number; modified: number; removed: number }; total: number; waiting_review: number };
 export type CbVersion = { id: number; number: number; note: string; created_by: string; created_at: string; stats: { added?: number; modified?: number; removed?: number; total?: number } };
 
@@ -37,5 +40,6 @@ export const CB_HISTORY: Record<string, string> = {
   proposed_remove: "Removal proposed (article retired)", approved_update: "Update approved", approved_new: "Added to the chatbot KB",
   approved_remove: "Removed from the chatbot KB", rejected_update: "Update turned down", rejected_new: "Not added", kept: "Kept; no longer follows the article",
   edited: "Proposed text edited", moved: "Moved to another category", relinked: "Linked article changed", withdrawn: "Proposal withdrawn (article retired)",
-  removal_withdrawn: "Removal withdrawn (article published again)",
+  removal_withdrawn: "Removal withdrawn (article published again)", edited_live: "Text edited", doc_update: "Updated from the chatbot document",
+  doc_added: "Added from the chatbot document", doc_removed: "Removed (no longer in the chatbot document)", doc_restored: "Back in the chatbot document",
 };

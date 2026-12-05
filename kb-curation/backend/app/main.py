@@ -89,11 +89,14 @@ async def lifespan(_: FastAPI):
         con.exec_driver_sql("ALTER TABLE sn_articles ALTER COLUMN status TYPE VARCHAR(20)")
         con.exec_driver_sql("ALTER TABLE sn_articles ADD COLUMN IF NOT EXISTS p_stage VARCHAR(10)")
         con.exec_driver_sql("ALTER TABLE sn_articles ADD COLUMN IF NOT EXISTS app_changed BOOLEAN DEFAULT false")
+        con.exec_driver_sql("ALTER TABLE cb_entries ADD COLUMN IF NOT EXISTS doc_opener TEXT")
+        con.exec_driver_sql("ALTER TABLE cb_sources ADD COLUMN IF NOT EXISTS filename TEXT")
         add_user_columns(con)
     seed()
     # Previous architecture, hidden for now: the website crawler and its schedule (it can call OpenAI on every run).
     # pipeline.start_background()
     servicenow.start_background()
+    chatbot_kb.start_background()   # watches the chatbot's Word document, when a link is configured
     yield
 
 
@@ -113,6 +116,7 @@ DUMMY_HASH = hash_password(secrets.token_hex(8))
 api = APIRouter(dependencies=[Depends(current_user)])
 app.include_router(sn_api.router)   # ServiceNow: locked the same way inside sn_api
 app.include_router(sn_api.public)   # ServiceNow: image files and the token-guarded import
+app.include_router(cb_api.feed)     # the live chatbot reads the published chatbot KB here, with its own token
 app.include_router(cb_api.router)   # Chatbot KB: the chatbot's own knowledge base, fed by published articles
 
 
@@ -246,7 +250,10 @@ def chatbots(user: User = Depends(current_user), db: Session = Depends(get_db)):
         sn_waiting = db.scalar(select(func.count()).select_from(SnArticle).where(SnArticle.chatbot_id == b.id, servicenow.todo_clause(),
                                                                                   article_in(cats)))
         out.append({"id": b.id, "key": b.key, "name": b.name, "description": b.description, "waiting": waiting, "sn_waiting": sn_waiting,
-                    "cb_waiting": chatbot_kb.waiting(db, b.id) if cats is None else 0})
+                    "cb_waiting": chatbot_kb.waiting(db, b.id) if cats is None else 0,
+                    # the two "saved but not sent out yet" buckets, for the menu badges
+                    "sn_unreleased": servicenow.unreleased(db, b) if user.is_admin else 0,
+                    "cb_unpublished": chatbot_kb.unpublished(db, b) if cats is None else 0})
     return out
 
 

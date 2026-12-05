@@ -16,16 +16,22 @@ function blocks(content: string): Block[] {
   const out: Block[] = [];
   const lines = content.split("\n");
   for (let i = 0; i < lines.length; ) {
-    if (lines[i].includes(" | ")) {
+    if (lines[i].includes(" | ") && !lines[i].includes("\u200b")) {
       const rows: string[][] = [];
-      while (i < lines.length && lines[i].includes(" | ")) rows.push(lines[i++].split(" | ").map((c) => c.trim()));
-      if (rows.length > 1 && new Set(rows.map((r) => r.length)).size === 1) out.push({ type: "table", rows });
+      while (i < lines.length && lines[i].includes(" | ") && !lines[i].includes("\u200b")) rows.push(lines[i++].split(" | ").map((c) => c.trim()));
+      if (rows.length > 1 && new Set(rows.map((r) => r.length)).size === 1) {
+        // a column that is empty in every row only marks a one-column table, and all-empty rows are spacing: leave both out
+        const keep = rows[0].map((_, c) => rows.some((r) => r[c] !== "—"));
+        const shown = rows.filter((r) => r.some((c) => c !== "—")).map((r) => r.filter((_, c) => keep[c]));
+        if (shown.length && shown[0].length > 1) out.push({ type: "table", rows: shown });
+        else shown.forEach((r) => out.push({ type: "p", text: r.join(" "), indent: 0 }));
+      }
       else rows.forEach((r) => out.push({ type: "p", text: r.join(" | "), indent: 0 }));
       continue;
     }
     const ln = lines[i++];
     const indent = Math.floor((ln.length - ln.trimStart().length) / 2);
-    const s = ln.trim();
+    const s = ln.trim().replace("\u200b", "");
     if (!s) continue;
     const im = s.match(IMG);
     if (im) out.push({ type: "img", alt: im[1], src: im[2] });
@@ -40,7 +46,7 @@ function blocks(content: string): Block[] {
 
 function inline(text: string): ReactNode {
   const parts: ReactNode[] = [];
-  const rx = /\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g;
+  const rx = /\[((?:[^\[\]]|\[[^\[\]]*\])+)\]\((https?:\/\/[^)\s]+)\)/g;   // the label may hold one pair of brackets
   let pos = 0, m: RegExpExecArray | null;
   while ((m = rx.exec(text))) {
     if (m.index > pos) parts.push(text.slice(pos, m.index));
@@ -63,7 +69,7 @@ export function Rich({ content, className }: { content: string; className?: stri
                 <tbody>
                   {b.rows.map((r, ri) => (
                     <tr key={ri} className={cn("border-b border-line last:border-0", ri === 0 && "bg-subtle font-medium")}>
-                      {r.map((c, ci) => <td key={ci} className="px-3 py-1.5 align-top">{inline(c)}</td>)}
+                      {r.map((c, ci) => <td key={ci} className="px-3 py-1.5 align-top">{c.split(" // ").map((part, pi) => <Fragment key={pi}>{pi > 0 && <br />}{inline(part)}</Fragment>)}</td>)}
                     </tr>
                   ))}
                 </tbody>

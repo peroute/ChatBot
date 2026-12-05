@@ -59,6 +59,16 @@ function Entry({ id }: { id: string }) {
     } catch (err) { toast((err as Error).message, true); } finally { setBusy(""); }
   };
 
+  const saveText = async () => {
+    setBusy("save");
+    try {
+      await api(`/api/chatbots/${bot}/chatbot/entries/${id}/text`, { method: "PUT", body: { title, content: text } });
+      toast("Saved. It goes out with the next published version.");
+      setEditing(false);
+      q.reload();
+    } catch (err) { toast((err as Error).message, true); } finally { setBusy(""); }
+  };
+
   if (q.error) return <Page><ErrorNote>{q.error}</ErrorNote></Page>;
   if (!e) return <Page><Loading /></Page>;
   const k = e.kind ? CB_KIND[e.kind] : null;
@@ -113,10 +123,20 @@ function Entry({ id }: { id: string }) {
               ) : (
                 <>
                   {e.kind !== "remove" && <Button onClick={() => { setTitle(e.proposed?.title ?? e.title); setText(proposed); setEditing(true); }}><Pencil className="size-4" /> Edit the proposed text</Button>}
-                  <Button busy={busy === "reject"} onClick={() => act("reject")}><X className="size-4" /> {LABELS[e.kind].no}</Button>
-                  <Button variant={e.kind === "remove" ? "danger" : "primary"} busy={busy === "approve"} onClick={() => act("approve")}><Check className="size-4" /> {LABELS[e.kind].yes}</Button>
+                  <Button busy={busy === "reject"} disabled={busy !== ""} onClick={() => act("reject")}><X className="size-4" /> {LABELS[e.kind].no}</Button>
+                  <Button variant={e.kind === "remove" ? "danger" : "primary"} busy={busy === "approve"} disabled={busy !== ""} onClick={() => act("approve")}><Check className="size-4" /> {LABELS[e.kind].yes}</Button>
                 </>
               )}
+            </div>
+          )}
+          {!e.kind && e.status === "live" && (
+            <div className="mt-4 flex flex-wrap items-center justify-end gap-2 border-t border-line pt-4">
+              {editing ? (
+                <>
+                  <Button disabled={busy !== ""} onClick={() => setEditing(false)}>Cancel</Button>
+                  <Button variant="primary" busy={busy === "save"} disabled={!text.trim() || (title.trim() === e.title && text.trim() === (e.content ?? ""))} onClick={saveText}>Save</Button>
+                </>
+              ) : <Button onClick={() => { setTitle(e.title); setText(e.content ?? ""); setEditing(true); }}><Pencil className="size-4" /> Edit this entry</Button>}
             </div>
           )}
         </div>

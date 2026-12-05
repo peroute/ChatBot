@@ -235,3 +235,72 @@ def test_routes_and_access(kb, env) -> None:
         assert c.get(f"{base}/overview").status_code == 404
     finally:
         app.dependency_overrides.clear()
+
+
+@needs_db
+def test_direct_edit_and_document_sync(kb) -> None:
+    from app.models import CbEntry
+
+    s, bot, cb = kb["s"], kb["bot"], kb["cb"]
+    v1 = cb.publish_version(s, bot, "First", "Pat")
+    refund = s.query(CbEntry).filter_by(title="Refund Policy").one()
+    # a person edits an entry on the page: no review, but it waits for the next version
+    cb.edit_entry(s, refund, "Refund Policy", refund.content + "\nAsk us if unsure.", "Sam")
+    assert refund.revision == 1 and refund.p_kind is None and cb.unpublished(s, bot) == 1
+    # the chatbot's document changes: one entry edited, one retitled, one added, and it all goes in and is published
+    doc = docx_bytes([("the Refund Policy", ["Here is our policy.", ("h", "Deadlines"), ("bullet", "No refunds after 21 days."), "Fees are not refundable."]),
+                      ("Graduate Certificate Programs", ["Short programs."]),
+                      ("Parking", ["Park in lot R."])])
+    st = cb.sync_document(s, bot, doc)
+    assert (st["updated"], st["added"], st["removed"]) == (2, 1, 0) and st["version"] == v1.number + 1
+    s.refresh(refund)
+    assert "21 days" in refund.content and "Ask us if unsure." in refund.content      # the document's change and the person's edit both kept
+    titles = sorted(i["title"] for i in cb.live_items(s, bot))
+    assert titles == ["Graduate Certificate Programs", "Parking", "Refund Policy"] and cb.waiting(s, bot.id) == 0
+    assert cb.sync_document(s, bot, doc) == {"updated": 0, "added": 0, "removed": 0, "restored": 0}   # same document: nothing to do
+    # an entry dropped from the document leaves the chatbot KB; one added from KB Curation is not touched
+    extra = CbEntry(chatbot_id=bot.id, status="live", title="From KB Curation", content="x", match="new")
+    s.add(extra)
+    s.commit()
+    st = cb.sync_document(s, bot, docx_bytes([("the Refund Policy", ["Here is our policy."])]))
+    assert st["removed"] == 2 and extra.status == "live"
+    assert sorted(i["title"] for i in cb.live_items(s, bot)) == ["From KB Curation", "Refund Policy"]
+
+
+@needs_db
+def test_feed_for_the_live_chatbot(kb, env, monkeypatch) -> None:
+    from fastapi.testclient import TestClient
+
+    from app import cb_api, chatbot_kb
+    from app.cb_docx import parse
+    from app.db import get_db
+    from app.main import app
+    from app.models import User
+    from app.users import current_user
+
+    s, bot, cb = kb["s"], kb["bot"], kb["cb"]
+    app.dependency_overrides[get_db] = lambda: env[0]
+    app.dependency_overrides[current_user] = lambda: User(id=1, name="Admin", password_hash="x", is_admin=True, kb_ids=[], cat_ids=[])
+    c = TestClient(app)
+    try:
+        assert c.get("/api/chatbot-feed/k12").status_code == 403                      # no token configured: the feed does not exist
+        monkeypatch.setattr(cb_api, "CHATBOT_FEED_TOKEN", "t0ken")
+        monkeypatch.setattr(chatbot_kb, "CHATBOT_FEED_TOKEN", "t0ken")
+        h = {"X-Feed-Token": "t0ken"}
+        assert c.get("/api/chatbot-feed/k12", headers={"X-Feed-Token": "nope"}).status_code == 403
+        assert c.get("/api/chatbot-feed/k12", headers=h).json()["enabled"] is False
+        assert c.put("/api/chatbots/k12/chatbot/feed", json={"on": True}).status_code == 400   # nothing published yet
+        cb.publish_version(s, bot, "First", "Pat")
+        assert c.get("/api/chatbot-feed/k12/document", headers=h).status_code == 409   # published, but the switch is off
+        assert c.put("/api/chatbots/k12/chatbot/feed", json={"on": True}).json()["feed_on"] is True
+        st = c.get("/api/chatbot-feed/k12", headers=h).json()
+        assert st["enabled"] is True and st["version"] == 1 and st["entries"] == 2
+        doc = c.get("/api/chatbot-feed/k12/document", headers=h)
+        assert doc.status_code == 200 and doc.headers["x-kb-version"] == "1"
+        back = parse(doc.content)                                                      # the chatbot gets every entry, text unchanged
+        assert [e["title"] for e in back] == ["Refund Policy", "Graduate Certificates"]
+        assert "No refunds after 30 days." in back[0]["content"]
+        assert c.put("/api/chatbots/k12/chatbot/feed", json={"on": False}).json()["feed_on"] is False
+        assert c.get("/api/chatbot-feed/k12", headers=h).json()["enabled"] is False
+    finally:
+        app.dependency_overrides.clear()
