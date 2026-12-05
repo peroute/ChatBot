@@ -453,3 +453,14 @@ class CbVersion(Base):
     items: Mapped[list] = mapped_column(JSONB, default=list)
     changes: Mapped[list] = mapped_column(JSONB, default=list)
     created_at: Mapped[datetime] = mapped_column(TS, default=now)
+
+
+class CbSource(Base):
+    """The chatbot's Word document as last seen by the watcher (one row per chatbot)."""
+    __tablename__ = "cb_sources"
+    chatbot_id: Mapped[int] = mapped_column(ForeignKey("chatbots.id", ondelete="CASCADE"), primary_key=True)
+    md5: Mapped[str | None] = mapped_column(String(32))
+    checked_at: Mapped[datetime | None] = mapped_column(TS)
+    changed_at: Mapped[datetime | None] = mapped_column(TS)          # when a check last found a different document
+    error: Mapped[str | None] = mapped_column(Text)
+    feed_on: Mapped[bool] = mapped_column(Boolean, default=False)    # the live chatbot answers from the published chatbot KB (see cb_api feed)

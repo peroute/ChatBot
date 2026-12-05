@@ -119,7 +119,7 @@ function Inner() {
   );
 }
 
-const ACCENT = { amber: ["bg-amber-400", "border-l-amber-400"], orange: ["bg-orange-500", "border-l-orange-500"], red: ["bg-red-500", "border-l-red-500"] } as const;
+const ACCENT = { amber: ["bg-amber-400", "#fbbf24"], orange: ["bg-orange-500", "#f97316"], red: ["bg-red-500", "#ef4444"] } as const;
 
 function Section<T>({ title, items, render, tone, noun }: { title: string; items: T[]; render: (i: T) => React.ReactNode; tone: keyof typeof ACCENT; noun: string }) {
   const [page, setPage] = useState(1);
@@ -128,7 +128,7 @@ function Section<T>({ title, items, render, tone, noun }: { title: string; items
   return (
     <>
       <h2 className="mb-2 mt-6 flex items-center gap-2 text-sm font-semibold first:mt-0"><span className={cn("size-2.5 rounded-full", ACCENT[tone][0])} />{title} <span className="font-normal text-muted">{items.length}</span></h2>
-      <Card className={cn("divide-y divide-line overflow-hidden border-l-4", ACCENT[tone][1])}>{pg.rows.map(render)}</Card>
+      <div className="divide-y divide-line overflow-hidden rounded-2xl border border-l-4 border-line bg-white" style={{ borderLeftColor: ACCENT[tone][1] }}>{pg.rows.map(render)}</div>
       <Pager page={pg.page} pages={pg.pages} total={items.length} size={15} onPage={setPage} noun={noun} />
     </>
   );

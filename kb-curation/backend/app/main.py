@@ -94,6 +94,7 @@ async def lifespan(_: FastAPI):
     # Previous architecture, hidden for now: the website crawler and its schedule (it can call OpenAI on every run).
     # pipeline.start_background()
     servicenow.start_background()
+    chatbot_kb.start_background()   # watches the chatbot's Word document, when a link is configured
     yield
 
 

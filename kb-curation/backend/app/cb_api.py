@@ -88,7 +88,7 @@ def overview(bot: Chatbot = Depends(get_bot), user: User = Depends(current_user)
             "categories": db.scalar(select(func.count()).select_from(CbCategory).where(CbCategory.chatbot_id == bot.id)) or 0,
             "imported": {"at": imp.created_at, "by": imp.actor, **(imp.detail or {})} if imp else None,
             "published": {"number": v.number, "created_at": v.created_at, "created_by": v.created_by} if v else None,
-            "unpublished": len(d["changes"]), "is_admin": bool(user.is_admin)}
+            "unpublished": len(d["changes"]), "is_admin": bool(user.is_admin), "source": cb.source_state(db, bot)}
 
 
 @router.post("/api/chatbots/{key}/chatbot/import")
@@ -101,6 +101,29 @@ async def import_doc(request: Request, replace: bool = False, bot: Chatbot = Dep
     if len(data) > MAX_DOC:
         raise HTTPException(413, "The document is too large.")
     return guard(cb.import_document, db, bot, data, who, replace)
+
+
+@router.post("/api/chatbots/{key}/chatbot/check-document")
+def check_document(bot: Chatbot = Depends(admin_bot), who: str = Depends(actor), db: Session = Depends(get_db)):
+    """Look at the chatbot's Word document now; a changed document comes straight into the chatbot KB and is published."""
+    return guard(cb.check_document, db, bot, f"Chatbot document (checked by {who})")
+
+
+@router.get("/api/chatbots/{key}/chatbot/document")
+def document(bot: Chatbot = Depends(get_bot), db: Session = Depends(get_db)):
+    """The whole chatbot KB on one page: every category with its entries in full."""
+    cats = sorted(_cats(db, bot).values(), key=lambda c: (c.position, c.id))
+    rows = db.scalars(select(CbEntry).where(CbEntry.chatbot_id == bot.id, CbEntry.status == "live")).all()
+    arts = _articles_for(db, rows)
+    by: dict[int | None, list[CbEntry]] = {}
+    for e in sorted(rows, key=lambda e: (e.position, e.id)):
+        by.setdefault(e.category_id, []).append(e)
+    item = lambda e: {"id": e.id, "title": e.title, "content": e.content or "", "kind": e.p_kind, "revision": e.revision,
+                      "article": _article(arts.get(e.sn_article_id)), "updated_at": e.updated_at}
+    out = [{"id": c.id, "name": c.name, "links": len(c.sn_category_ids or []), "entries": [item(e) for e in by.get(c.id, [])]} for c in cats if by.get(c.id)]
+    if by.get(None):
+        out.append({"id": None, "name": cb.UNFILED, "links": 0, "entries": [item(e) for e in by[None]]})
+    return {"categories": out, "entries": len(rows)}
 
 
 @router.post("/api/chatbots/{key}/chatbot/sync")
@@ -292,6 +315,19 @@ def edit(eid: int, b: EditIn, bot: Chatbot = Depends(get_bot), who: str = Depend
     if b.content is not None:
         guard(cb.edit_proposal, db, e, b.title or "", b.content, who)
     return entry(eid, bot, db)
+
+
+class TextIn(BaseModel):
+    title: str = ""
+    content: str
+
+
+@router.put("/api/chatbots/{key}/chatbot/entries/{eid}/text")
+def edit_text(eid: int, b: TextIn, bot: Chatbot = Depends(get_bot), who: str = Depends(actor), db: Session = Depends(get_db)):
+    """Change an entry's own text directly. It waits in "not published yet" until the next version."""
+    e = _entry(db, bot, eid)
+    guard(cb.edit_entry, db, e, b.title, b.content, who)
+    return {"id": e.id, "title": e.title, "content": e.content, "revision": e.revision, "kind": e.p_kind}
 
 
 class ActIn(BaseModel):

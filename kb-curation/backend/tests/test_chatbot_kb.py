@@ -235,3 +235,33 @@ def test_routes_and_access(kb, env) -> None:
         assert c.get(f"{base}/overview").status_code == 404
     finally:
         app.dependency_overrides.clear()
+
+
+@needs_db
+def test_direct_edit_and_document_sync(kb) -> None:
+    from app.models import CbEntry
+
+    s, bot, cb = kb["s"], kb["bot"], kb["cb"]
+    v1 = cb.publish_version(s, bot, "First", "Pat")
+    refund = s.query(CbEntry).filter_by(title="Refund Policy").one()
+    # a person edits an entry on the page: no review, but it waits for the next version
+    cb.edit_entry(s, refund, "Refund Policy", refund.content + "\nAsk us if unsure.", "Sam")
+    assert refund.revision == 1 and refund.p_kind is None and cb.unpublished(s, bot) == 1
+    # the chatbot's document changes: one entry edited, one retitled, one added, and it all goes in and is published
+    doc = docx_bytes([("the Refund Policy", ["Here is our policy.", ("h", "Deadlines"), ("bullet", "No refunds after 21 days."), "Fees are not refundable."]),
+                      ("Graduate Certificate Programs", ["Short programs."]),
+                      ("Parking", ["Park in lot R."])])
+    st = cb.sync_document(s, bot, doc)
+    assert (st["updated"], st["added"], st["removed"]) == (2, 1, 0) and st["version"] == v1.number + 1
+    s.refresh(refund)
+    assert "21 days" in refund.content and "Ask us if unsure." in refund.content      # the document's change and the person's edit both kept
+    titles = sorted(i["title"] for i in cb.live_items(s, bot))
+    assert titles == ["Graduate Certificate Programs", "Parking", "Refund Policy"] and cb.waiting(s, bot.id) == 0
+    assert cb.sync_document(s, bot, doc) == {"updated": 0, "added": 0, "removed": 0, "restored": 0}   # same document: nothing to do
+    # an entry dropped from the document leaves the chatbot KB; one added from KB Curation is not touched
+    extra = CbEntry(chatbot_id=bot.id, status="live", title="From KB Curation", content="x", match="new")
+    s.add(extra)
+    s.commit()
+    st = cb.sync_document(s, bot, docx_bytes([("the Refund Policy", ["Here is our policy."])]))
+    assert st["removed"] == 2 and extra.status == "live"
+    assert sorted(i["title"] for i in cb.live_items(s, bot)) == ["From KB Curation", "Refund Policy"]

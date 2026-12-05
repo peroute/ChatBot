@@ -1,5 +1,5 @@
 "use client";
-import { BookOpenCheck, FileUp, Link2, RefreshCw, Search } from "lucide-react";
+import { BookOpenCheck, FileText, FileUp, Link2, RefreshCw, Search } from "lucide-react";
 import Link from "next/link";
 import { useRef, useState } from "react";
 import { API, api, useApi } from "@/lib/api";
@@ -7,7 +7,7 @@ import type { CbCategories, CbEntry, CbOverview } from "@/lib/cb";
 import { useUrlState } from "@/lib/url-state";
 import { useBot } from "@/components/shell";
 import { Badge, Button, Card, Empty, ErrorNote, inputCls, Loading, Page, PageHeader, paged, Pager, useToast } from "@/components/ui";
-import { cn } from "@/lib/utils";
+import { ago, cn } from "@/lib/utils";
 
 export default function ChatbotKbPage() {
   const bot = useBot();
@@ -18,7 +18,7 @@ export default function ChatbotKbPage() {
   const cats = useApi<CbCategories>(`/api/chatbots/${bot}/chatbot/categories`);
   const list = useApi<CbEntry[]>(`/api/chatbots/${bot}/chatbot/entries?view=kb${cat ? `&category_id=${cat}` : ""}${q.trim() ? `&q=${encodeURIComponent(q.trim())}` : ""}`);
   const file = useRef<HTMLInputElement>(null);
-  const [busy, setBusy] = useState<"" | "load" | "sync">("");
+  const [busy, setBusy] = useState<"" | "load" | "sync" | "doc">("");
   const [pageNo, setPageNo] = useState(1);
   const d = o.data;
   const reload = () => { o.reload(); cats.reload(); list.reload(); };
@@ -43,6 +43,15 @@ export default function ChatbotKbPage() {
       reload();
     } catch (e) { toast((e as Error).message, true); } finally { setBusy(""); }
   };
+  const checkDoc = async () => {
+    setBusy("doc");
+    try {
+      const r = await api<{ ok: boolean; changed: boolean; error?: string; stats?: Record<string, number | null> }>(`/api/chatbots/${bot}/chatbot/check-document`, { body: {} });
+      if (!r.ok) toast(r.error ?? "The document could not be read", true);
+      else toast(r.changed ? `The document changed: ${Object.entries(r.stats ?? {}).filter(([k, v]) => v && k !== "version").map(([k, v]) => `${v} ${k}`).join(", ")}. Published as version ${r.stats?.version ?? "?"}.` : "The document has not changed.");
+      reload();
+    } catch (e) { toast((e as Error).message, true); } finally { setBusy(""); }
+  };
   const pick = (replace: boolean) => {
     if (replace && !window.confirm("Start the chatbot KB over from a new document? Its entries, categories and links are replaced. Published versions are kept.")) return;
     if (file.current) { file.current.dataset.replace = replace ? "1" : ""; file.current.click(); }
@@ -53,7 +62,8 @@ export default function ChatbotKbPage() {
     <Page wide>
       <PageHeader title="Chatbot knowledge base" description="What the chatbot answers from, by category. It follows KB Curation: a change published there shows up here for review."
         actions={d && !empty && (
-          <div className="flex gap-2">
+          <div className="flex flex-wrap justify-end gap-2">
+            <Link href={`/${bot}/chatbot/all`}><Button variant="primary"><FileText className="size-4" /> View on one page</Button></Link>
             <Button onClick={sync} busy={busy === "sync"}><RefreshCw className="size-4" /> Check against KB Curation</Button>
             {d.is_admin && <Button onClick={() => pick(true)} busy={busy === "load"}><FileUp className="size-4" /> Load a new document</Button>}
           </div>
@@ -78,7 +88,16 @@ export default function ChatbotKbPage() {
                 : <div key={l as string} className="rounded-2xl border border-line bg-white px-4 py-3">{body}</div>;
             })}
           </div>
-          <div className="grid grid-cols-[280px_minmax(0,1fr)] items-start gap-5">
+          {d.source.configured && (
+            <div className={cn("mb-4 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-xl border px-4 py-2.5 text-[13px]", d.source.error ? "border-orange-200 bg-orange-50 text-orange-900" : "border-blue-200 bg-blue-50/60 text-blue-950")}>
+              <FileText className="size-4 shrink-0" />
+              <span>{d.source.error ? <>The chatbot&apos;s Word document could not be read: {d.source.error}</>
+                : <>The chatbot&apos;s Word document is checked every {d.source.watch_minutes} minutes. A change there comes straight in and is published, with no review.</>}</span>
+              <span className="text-xs opacity-80">Last checked {ago(d.source.checked_at)}{d.source.changed_at && <> · last change {ago(d.source.changed_at)}</>}</span>
+              {d.is_admin && <button onClick={checkDoc} disabled={busy !== ""} className="ml-auto text-xs font-medium underline disabled:opacity-50">{busy === "doc" ? "Checking…" : "Check now"}</button>}
+            </div>
+          )}
+          <div className="grid grid-cols-1 items-start gap-5 lg:grid-cols-[280px_minmax(0,1fr)]">
             <Card className="p-2">
               <button onClick={() => { setCat(""); setPageNo(1); }} className={cn("flex w-full items-center justify-between rounded-lg px-3 py-2 text-left text-[13px] font-medium", !cat ? "bg-ink text-white" : "hover:bg-neutral-100")}>
                 All <span className="tabular-nums opacity-70">{d.entries}</span>
