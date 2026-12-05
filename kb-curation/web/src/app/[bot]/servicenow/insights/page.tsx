@@ -1,214 +1,272 @@
 "use client";
+import { AlertTriangle, ArrowRight, CheckCircle2, Clock, FileClock, Globe, ListChecks, Rocket, Sparkles, Unlink } from "lucide-react";
 import Link from "next/link";
 import { useState, type ReactNode } from "react";
 import { useApi } from "@/lib/api";
 import { useUrlState } from "@/lib/url-state";
 import { KIND_LABEL, type SnInsights, type SnKind } from "@/lib/sn";
 import { useBot } from "@/components/shell";
-import { Card, ErrorNote, Loading, Page, PageHeader, Tabs } from "@/components/ui";
-import { Bars, Legend, Meter, SERIES, SegmentedBar, StackedColumns, Tile, type Part } from "@/components/charts";
+import { ErrorNote, Loading, Page } from "@/components/ui";
+import { AgeBar, Leaderboard, Legend, MeterList, Pipeline, SERIES, SERIES_DARK, StackedColumns, type Part } from "@/components/charts";
+import { cn } from "@/lib/utils";
 
-const RANGES = [{ value: "4", label: "4 weeks" }, { value: "12", label: "12 weeks" }, { value: "26", label: "26 weeks" }] as const;
-type Range = (typeof RANGES)[number]["value"];
+const RANGES = [["4", "4 weeks"], ["12", "12 weeks"], ["26", "26 weeks"]] as const;
+type Range = (typeof RANGES)[number][0];
 const DECISIONS = [
-  { key: "sent_back", label: "Sent back", color: SERIES.aqua },
-  { key: "published", label: "Published", color: SERIES.blue },
-  { key: "retired", label: "Retired", color: SERIES.magenta },
-];
+  { key: "sent_back", label: "Sent back", color: SERIES_DARK.aqua },
+  { key: "published", label: "Published", color: SERIES_DARK.blue },
+  { key: "retired", label: "Retired", color: SERIES_DARK.magenta },
+] as const;
 const day = (s: string) => new Date(s).toLocaleDateString(undefined, { month: "short", day: "numeric", timeZone: "UTC" });
-const pct = (a: number, b: number) => (b ? `${Math.round((a / b) * 100)}%` : "—");
-const plural = (n: number, one: string, many = `${one}s`) => `${n.toLocaleString()} ${n === 1 ? one : many}`;
+const n = (x: number, one: string, many = `${one}s`) => `${x.toLocaleString()} ${x === 1 ? one : many}`;
 const ago = (days: number) => (days === 0 ? "today" : days === 1 ? "yesterday" : `${days} days ago`);
-const duration = (h: number) => (h < 1 ? "under an hour" : h < 48 ? `${Math.round(h)} hours` : `${Math.round(h / 24)} days`);
-
-function Section({ title, sub, action, children, className }: { title: string; sub?: ReactNode; action?: ReactNode; children: ReactNode; className?: string }) {
-  return (
-    <Card className={`min-w-0 p-5 ${className ?? ""}`}>
-      <div className="mb-4 flex items-start justify-between gap-3">
-        <div>
-          <h2 className="text-sm font-semibold text-ink">{title}</h2>
-          {sub && <p className="mt-0.5 text-xs text-muted">{sub}</p>}
-        </div>
-        {action}
-      </div>
-      {children}
-    </Card>
-  );
-}
+const span = (h: number) => (h < 1 ? "under an hour" : h < 48 ? `${Math.round(h)} hours` : `${Math.round(h / 24)} days`);
+const tail = (path: string) => path.split(" > ").slice(-2).join(" › ");
 
 export default function SnInsightsPage() {
   const bot = useBot();
   const [range, setRange] = useUrlState<Range>("weeks", "12");
   const q = useApi<SnInsights>(`/api/chatbots/${bot}/servicenow/insights?weeks=${range}`);
-  const d = q.data;
   return (
     <Page wide>
-      <PageHeader title="Insights" description="How healthy this knowledge base is, whether review keeps up, and how the web pages and AI are doing."
-        actions={<Tabs value={range} onChange={setRange} items={RANGES.map((r) => ({ value: r.value, label: r.label }))} />} />
       {q.error && <ErrorNote>{q.error}</ErrorNote>}
-      {!d ? (!q.error && <Loading />) : <Body d={d} bot={bot} />}
+      {!q.data ? (!q.error && <Loading />) : <Body d={q.data} bot={bot} range={range} setRange={setRange} />}
     </Page>
   );
 }
 
-function Body({ d, bot }: { d: SnInsights; bot: string }) {
+type Issue = { tone: "high" | "medium" | "low"; icon: ReactNode; title: string; detail: string; href: string; action: string };
+
+/** What a person should look at, most pressing first. */
+function issues(d: SnInsights, bot: string): Issue[] {
+  const out: Issue[] = [];
+  const base = `/${bot}/servicenow`;
+  if (d.pages.error) out.push({ tone: "high", icon: <Globe className="size-4" />, title: `${n(d.pages.error, "web page")} can't be read`,
+    detail: d.pages.broken.filter((p) => p.status === "error").slice(0, 2).map((p) => p.title).join(" · ") || "The articles they keep current are not being checked.", href: `${base}/web-pages`, action: "Fix" });
+  if (d.todo.total > d.decisions.total && d.todo.total >= 10) out.push({ tone: d.todo.total >= 5 * Math.max(d.decisions.total, 1) ? "high" : "medium", icon: <ListChecks className="size-4" />,
+    title: `Review is not keeping up: ${d.todo.total.toLocaleString()} waiting, ${n(d.decisions.total, "decision")} in ${d.weeks} weeks`,
+    detail: Object.entries(d.todo.kinds).sort((a, b) => (b[1] ?? 0) - (a[1] ?? 0)).slice(0, 3).map(([k, v]) => `${KIND_LABEL[k as SnKind]?.label ?? k}: ${v}`).join(" · "), href: base, action: "Open To do" });
+  const oldest = d.todo.oldest[0];
+  if (oldest && oldest.days >= 14) out.push({ tone: oldest.days >= 30 ? "high" : "medium", icon: <Clock className="size-4" />, title: `The oldest item in To do has waited ${n(oldest.days, "day")}`,
+    detail: `“${oldest.title}”`, href: `${base}/article/${oldest.id}`, action: "Open" });
+  if (d.releases?.unreleased) out.push({ tone: "medium", icon: <Rocket className="size-4" />, title: `${n(d.releases.unreleased, "published change")} not released yet`,
+    detail: "The chatbot reads releases, so it does not have these yet.", href: `${base}/publish`, action: "Release" });
+  if (d.ai.waiting) out.push({ tone: "medium", icon: <Sparkles className="size-4" />, title: `${n(d.ai.waiting, "AI suggestion")} waiting for a decision`,
+    detail: "Suggested from web pages that changed.", href: base, action: "Review" });
+  d.coverage.gaps.slice(0, 2).forEach((g) => out.push({ tone: "low", icon: <Unlink className="size-4" />, title: `${n(g.articles, "live article")} in “${tail(g.category)}” ${g.articles === 1 ? "has" : "have"} no web page`,
+    detail: "Nothing tells you when the source for these changes.", href: `${base}/web-pages`, action: "Link a page" }));
+  if (d.stale.count) out.push({ tone: "low", icon: <FileClock className="size-4" />, title: `${n(d.stale.count, "live article")} not updated in over a year`,
+    detail: d.stale.oldest.slice(0, 2).map((a) => a.title).join(" · "), href: `${base}/kb`, action: "Browse" });
+  return out;
+}
+
+function Body({ d, bot, range, setRange }: { d: SnInsights; bot: string; range: Range; setRange: (r: Range) => void }) {
   const [table, setTable] = useState(false);
-  const states: Part[] = [
-    { key: "published", label: "Published", value: d.articles.published, color: SERIES.blue },
-    { key: "review", label: "In review", value: d.articles.review, color: SERIES.orange },
+  const list = issues(d, bot);
+  const pressing = list.filter((i) => i.tone === "high").length;
+  const minor = list.filter((i) => i.tone === "medium").length;
+  const oldest = d.todo.oldest[0];
+  const decided = d.ai.accepted + d.ai.rejected;
+  const weeks = d.decisions.by_week.map((w) => ({ key: w.week, label: day(w.week), values: { published: w.published, sent_back: w.sent_back, retired: w.retired } as Record<string, number> }));
+  const every = Math.ceil(weeks.length / 6);
+  const totals: Part[] = DECISIONS.map((s) => ({ ...s, value: weeks.reduce((x, w) => x + (w.values[s.key] ?? 0), 0) }));
+  const stages: Part[] = [
     { key: "draft", label: "Draft", value: d.articles.draft, color: SERIES.aqua },
+    { key: "review", label: "In review", value: d.articles.review, color: SERIES.orange },
+    { key: "published", label: "Published", value: d.articles.published, color: SERIES.blue },
     { key: "pending_retirement", label: "Pending retirement", value: d.articles.pending_retirement, color: SERIES.yellow },
     { key: "retired", label: "Retired", value: d.articles.retired, color: SERIES.magenta },
   ];
-  const ai: Part[] = [
-    { key: "accepted", label: "Accepted", value: d.ai.accepted, color: SERIES.blue },
-    { key: "waiting", label: "Waiting", value: d.ai.waiting, color: SERIES.orange },
-    { key: "rejected", label: "Turned down", value: d.ai.rejected, color: SERIES.aqua },
-  ];
-  const weeks = d.decisions.by_week.map((w) => ({ key: w.week, label: day(w.week), values: { published: w.published, sent_back: w.sent_back, retired: w.retired } }));
-  const every = Math.ceil(weeks.length / 8);
-  const oldest = d.todo.oldest[0];
-  const rel = d.releases;
   const kinds = Object.entries(d.todo.kinds).sort((a, b) => (b[1] ?? 0) - (a[1] ?? 0));
+  const rel = d.releases;
+  const headline = d.todo.total === 0 ? "Review is caught up."
+    : d.decisions.total === 0 ? `${n(d.todo.total, "change")} waiting, and none decided in ${d.weeks} weeks.`
+    : `${n(d.todo.total, "change is", "changes are")} waiting for a reviewer.`;
+  const kpis: [string, string, string][] = [
+    ["Live articles", d.live.toLocaleString(), `${d.internal.toLocaleString()} internal only`],
+    ["Waiting in To do", d.todo.total.toLocaleString(), oldest ? `oldest ${n(oldest.days, "day")}` : "nothing waiting"],
+    [`Decisions in ${d.weeks} weeks`, d.decisions.total.toLocaleString(), d.decisions.people.length ? `by ${n(d.decisions.people.length, "person", "people")}` : "none yet"],
+    ["AI suggestions accepted", d.ai.accept_rate === null ? "—" : `${Math.round(d.ai.accept_rate * 100)}%`, d.ai.suggested ? `${decided} of ${d.ai.suggested} decided` : "none in this period"],
+    ["Web pages readable", `${d.pages.ok}/${d.pages.total}`, d.pages.error ? `${d.pages.error} can't be read` : "all readable"],
+  ];
 
   return (
-    <div className="space-y-5">
-      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
-        <Tile label="Live articles" value={d.live.toLocaleString()} sub={`${d.internal.toLocaleString()} internal only`} />
-        <Tile label="Waiting in To do" value={d.todo.total.toLocaleString()} sub={oldest ? `Oldest waiting ${plural(oldest.days, "day")}` : "Nothing waiting"} warn={!!oldest && oldest.days > 30} />
-        <Tile label={`Decisions, last ${d.weeks} weeks`} value={d.decisions.total.toLocaleString()} sub={d.decisions.people.length ? `By ${plural(d.decisions.people.length, "person", "people")}` : "No decisions yet"} />
-        <Tile label="AI suggestions accepted" value={d.ai.accept_rate === null ? "—" : `${Math.round(d.ai.accept_rate * 100)}%`}
-          sub={d.ai.suggested ? `${d.ai.accepted} of ${d.ai.accepted + d.ai.rejected} decided · ${d.ai.waiting} waiting` : "No suggestions in this period"} />
-        <Tile label="Web pages readable" value={`${d.pages.ok}/${d.pages.total}`} sub={d.pages.error ? `${plural(d.pages.error, "page")} can't be read` : "All readable"} warn={d.pages.error > 0} />
+    <div className="space-y-6">
+      {/* ── summary band ── */}
+      <section className="overflow-hidden rounded-3xl bg-[#161616] text-white">
+        <div className="grid gap-8 p-7 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.05fr)] lg:p-9">
+          <div className="flex min-w-0 flex-col">
+            <div className="flex flex-wrap items-center gap-3">
+              <span className="text-[11px] font-medium uppercase tracking-[0.14em] text-neutral-400">Insights</span>
+              <span className={cn("inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium", pressing ? "bg-orange-400/15 text-orange-300" : minor ? "bg-amber-300/15 text-amber-200" : "bg-emerald-400/15 text-emerald-300")}>
+                {pressing || minor ? <AlertTriangle className="size-3.5" /> : <CheckCircle2 className="size-3.5" />}
+                {pressing ? `${n(pressing, "thing needs", "things need")} attention` : minor ? `${n(minor, "thing")} to look at` : "On track"}
+              </span>
+            </div>
+            <h1 className="mt-5 text-[32px] font-semibold leading-[1.15] tracking-tight">{headline}</h1>
+            <p className="mt-3 max-w-xl text-[15px] leading-relaxed text-neutral-400">
+              {d.live.toLocaleString()} articles are live. A web page keeps {d.coverage.live ? Math.round((d.coverage.covered / d.coverage.live) * 100) : 0}% of them current.
+              {rel?.latest ? ` Version ${rel.latest.number} was released ${ago(rel.latest.days)}.` : rel ? " Nothing has been released yet." : ""}
+            </p>
+            <div className="mt-auto flex flex-wrap gap-2 pt-7">
+              <Link href={`/${bot}/servicenow`} className="inline-flex h-9 items-center gap-1.5 rounded-[10px] bg-white px-3.5 text-[13px] font-medium text-ink hover:bg-neutral-200">Open To do <ArrowRight className="size-3.5" /></Link>
+              <div className="inline-flex rounded-[10px] bg-white/10 p-0.5" role="group" aria-label="Period">
+                {RANGES.map(([v, l]) => (
+                  <button key={v} onClick={() => setRange(v)} aria-pressed={range === v}
+                    className={cn("h-8 rounded-lg px-3 text-[13px] font-medium transition-colors", range === v ? "bg-white text-ink" : "text-neutral-300 hover:text-white")}>{l}</button>
+                ))}
+              </div>
+            </div>
+          </div>
+          <div className="min-w-0 rounded-2xl bg-white/[0.04] p-5 ring-1 ring-white/10">
+            <div className="mb-3 flex items-start justify-between gap-3">
+              <div>
+                <h2 className="text-sm font-semibold">Review decisions per week</h2>
+                <p className="mt-0.5 text-xs text-neutral-400">Since {day(d.since)}. Keeping an article published counts as published.</p>
+              </div>
+              <button onClick={() => setTable((t) => !t)} className="shrink-0 text-xs font-medium text-neutral-200 underline underline-offset-2 hover:text-white">{table ? "Show chart" : "Show table"}</button>
+            </div>
+            {table ? (
+              <div className="scroll-thin max-h-[230px] overflow-y-auto">
+                <table className="w-full text-xs">
+                  <thead><tr className="text-left text-neutral-400"><th className="py-1 font-medium">Week of</th>{DECISIONS.map((s) => <th key={s.key} className="py-1 text-right font-medium">{s.label}</th>)}</tr></thead>
+                  <tbody>{weeks.map((w) => (
+                    <tr key={w.key} style={{ borderTop: "1px solid rgba(255,255,255,.1)" }}><td className="py-1">{w.label}</td>
+                      {DECISIONS.map((s) => <td key={s.key} className="py-1 text-right tabular-nums">{w.values[s.key]}</td>)}</tr>
+                  ))}</tbody>
+                </table>
+              </div>
+            ) : (
+              <>
+                <div className="mb-2"><Legend parts={totals} dark /></div>
+                <StackedColumns rows={weeks} series={[...DECISIONS]} xLabel={(i) => (weeks.length - 1 - i) % every === 0} dark height={200} />
+              </>
+            )}
+          </div>
+        </div>
+        <dl className="grid grid-cols-2 gap-px bg-white/10 pt-px xl:grid-cols-5">
+          {kpis.map(([label, value, sub]) => (
+            <div key={label} className="bg-[#161616] px-7 py-5 last:col-span-2 xl:last:col-span-1 lg:px-9">
+              <dt className="text-xs text-neutral-400">{label}</dt>
+              <dd className="mt-1 text-[26px] font-semibold leading-tight">{value}</dd>
+              <dd className="mt-0.5 text-xs text-neutral-500">{sub}</dd>
+            </div>
+          ))}
+        </dl>
+      </section>
+
+      {/* ── pipeline ── */}
+      <section>
+        <Heading title="Where the articles are" sub={`${n(d.total, "article")}, from first draft to retired. Select a stage to open it.`} />
+        <Pipeline stages={stages} hrefFor={(k) => `/${bot}/servicenow/kb?state=${k}`} />
+      </section>
+
+      {/* ── attention + automation ── */}
+      <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)]">
+        <section>
+          <Heading title="What needs attention" sub="Most pressing first." />
+          {list.length === 0 ? (
+            <Panel className="flex items-center gap-3 p-5 text-[13px] text-neutral-600"><CheckCircle2 className="size-5 text-emerald-600" /> Nothing needs attention right now.</Panel>
+          ) : (
+            <Panel className="divide-y divide-line">
+              {list.map((i, k) => (
+                <Link key={k} href={i.href} className="group flex items-center gap-4 px-5 py-4 hover:bg-subtle">
+                  <span className={cn("flex size-9 shrink-0 items-center justify-center rounded-xl", i.tone === "high" ? "bg-orange-100 text-orange-700" : i.tone === "medium" ? "bg-amber-50 text-amber-700" : "bg-neutral-100 text-neutral-500")}>{i.icon}</span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block text-sm font-medium text-ink">{i.title}</span>
+                    <span className="mt-0.5 block truncate text-xs text-muted">{i.detail}</span>
+                  </span>
+                  <span className="flex shrink-0 items-center gap-1 text-xs font-medium text-ink opacity-70 group-hover:opacity-100">{i.action} <ArrowRight className="size-3.5" /></span>
+                </Link>
+              ))}
+            </Panel>
+          )}
+        </section>
+
+        <section>
+          <Heading title="Is the automation working?" sub={`Web pages and AI suggestions, last ${d.weeks} weeks.`} />
+          <Panel className="p-5">
+            <MeterList rows={[
+              { label: "Live articles kept current by a web page", value: d.coverage.covered, total: d.coverage.live, empty: "No live articles yet" },
+              { label: "Web pages that can be read", value: d.pages.ok, total: d.pages.total, empty: "No web pages linked yet",
+                note: d.pages.last_checked ? `Last check ${new Date(d.pages.last_checked).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}` : undefined },
+              { label: "AI suggestions that got a decision", value: decided, total: d.ai.suggested, empty: "No suggestions in this period" },
+              { label: "Decided suggestions that were accepted", value: d.ai.accepted, total: decided, empty: "None decided yet",
+                note: d.ai.median_hours === null ? undefined : `A decision typically takes ${span(d.ai.median_hours)}` },
+            ]} />
+            <dl className="mt-5 grid grid-cols-3 gap-2 border-t border-line pt-4 text-center">
+              {([["Pages that changed", d.pages.checks.changed], ["Full reviews", d.pages.checks.reviewed], ["Failed checks", d.pages.checks.error]] as const).map(([l, v]) => (
+                <div key={l}><dd className="text-lg font-semibold tabular-nums">{v}</dd><dt className="text-[11px] text-muted">{l}</dt></div>
+              ))}
+            </dl>
+            <p className="mt-3 text-[11px] text-muted">Checks that found no change aren&apos;t counted.</p>
+          </Panel>
+        </section>
       </div>
 
-      <div className="grid gap-5 lg:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)]">
-        <Section title="Review decisions per week" sub={`Published, sent back and retired, since ${day(d.since)}. Keeping an article published counts as published.`}
-          action={<button onClick={() => setTable((t) => !t)} className="shrink-0 text-xs font-medium text-ink underline">{table ? "Show chart" : "Show table"}</button>}>
-          {table ? (
-            <table className="w-full text-xs">
-              <thead><tr className="text-left text-muted"><th className="py-1 font-medium">Week of</th>{DECISIONS.map((s) => <th key={s.key} className="py-1 text-right font-medium">{s.label}</th>)}</tr></thead>
-              <tbody>{weeks.map((w) => (
-                <tr key={w.key} className="border-t border-line"><td className="py-1">{w.label}</td>
-                  {DECISIONS.map((s) => <td key={s.key} className="py-1 text-right tabular-nums">{w.values[s.key as keyof typeof w.values]}</td>)}</tr>
-              ))}</tbody>
-            </table>
+      {/* ── backlog, people, releases ── */}
+      <div className="grid items-start gap-6 lg:grid-cols-3">
+        <section>
+          <Heading title="How long To do has waited" sub={n(d.todo.total, "item")} />
+          <Panel className="p-5">
+            <AgeBar buckets={d.todo.ages} label="To do by age" />
+            {kinds.length > 0 && (
+              <div className="mt-4 flex flex-wrap gap-1.5 border-t border-line pt-4">
+                {kinds.map(([k, v]) => <span key={k} className="rounded-full bg-neutral-100 px-2.5 py-1 text-xs text-neutral-700">{KIND_LABEL[k as SnKind]?.label ?? k} <b className="ml-0.5 font-semibold text-ink">{v}</b></span>)}
+              </div>
+            )}
+          </Panel>
+        </section>
+
+        <section>
+          <Heading title="Who is reviewing" sub={`Decisions per person, last ${d.weeks} weeks.`} />
+          <Panel className="p-5">
+            {d.decisions.people.length ? <Leaderboard rows={d.decisions.people} unit="decisions" /> : <p className="py-6 text-center text-[13px] text-muted">No decisions in this period.</p>}
+          </Panel>
+        </section>
+
+        <section>
+          {rel ? (
+            <>
+              <Heading title="Releases" sub={rel.unreleased ? `${n(rel.unreleased, "published change")} not released yet.` : "Everything published is released."} />
+              <Panel className="p-5">
+                {rel.recent.length === 0 ? <p className="py-6 text-center text-[13px] text-muted">No release yet.</p> : (
+                  <ol className="relative space-y-4 before:absolute before:bottom-2 before:left-[13px] before:top-2 before:w-px before:bg-line">
+                    {rel.recent.map((v, i) => (
+                      <li key={v.number} className="relative flex gap-3">
+                        <span className={cn("z-10 flex size-7 shrink-0 items-center justify-center rounded-full text-[11px] font-semibold", i === 0 ? "bg-ink text-white" : "border border-line bg-white text-neutral-600")}>v{v.number}</span>
+                        <span className="min-w-0">
+                          <span className="block truncate text-[13px] font-medium" title={v.note}>{v.note || `Version ${v.number}`}</span>
+                          <span className="block text-xs text-muted">{day(v.at)} · {v.by} · {v.stats.total ?? 0} articles</span>
+                        </span>
+                      </li>
+                    ))}
+                  </ol>
+                )}
+                <Link href={`/${bot}/servicenow/publish`} className="mt-4 inline-flex items-center gap-1 text-xs font-medium text-ink hover:underline">Open Release <ArrowRight className="size-3.5" /></Link>
+              </Panel>
+            </>
           ) : (
             <>
-              <div className="mb-3"><Legend parts={DECISIONS.map((s) => ({ ...s, value: weeks.reduce((n, w) => n + w.values[s.key as keyof typeof w.values], 0) }))} /></div>
-              <StackedColumns rows={weeks} series={DECISIONS} xLabel={(i) => (weeks.length - 1 - i) % every === 0} />
+              <Heading title="Waiting the longest" sub="The oldest items in To do." />
+              <Panel className="divide-y divide-line">
+                {d.todo.oldest.length === 0 && <p className="px-5 py-6 text-center text-[13px] text-muted">Nothing is waiting.</p>}
+                {d.todo.oldest.map((a) => (
+                  <Link key={a.id} href={`/${bot}/servicenow/article/${a.id}`} className="flex items-center gap-3 px-5 py-3 text-[13px] hover:bg-subtle">
+                    <span className="min-w-0 flex-1 truncate">{a.title}</span><span className="shrink-0 text-xs text-muted">{n(a.days, "day")}</span>
+                  </Link>
+                ))}
+              </Panel>
             </>
           )}
-        </Section>
-
-        <Section title="Knowledge base" sub={`${plural(d.total, "article")} in every state`}
-          action={<Link href={`/${bot}/servicenow/kb`} className="shrink-0 text-xs font-medium text-ink underline">Open</Link>}>
-          <SegmentedBar parts={states} label="Articles by state" />
-          <dl className="mt-5 space-y-2 text-[13px]">
-            <div className="flex justify-between"><dt className="text-muted">Internal only (staff, not students)</dt><dd className="tabular-nums">{d.internal}</dd></div>
-            <div className="flex justify-between"><dt className="text-muted">Live but not updated in over a year</dt><dd className="tabular-nums">{d.stale.count}</dd></div>
-          </dl>
-          {d.stale.oldest.length > 0 && (
-            <ul className="mt-2 space-y-1 text-xs">
-              {d.stale.oldest.slice(0, 3).map((a) => (
-                <li key={a.id} className="flex gap-2"><Link href={`/${bot}/servicenow/article/${a.id}`} className="min-w-0 flex-1 truncate hover:underline">{a.title}</Link>
-                  <span className="shrink-0 text-muted">{Math.floor(a.days / 365)}+ yr</span></li>
-              ))}
-            </ul>
-          )}
-        </Section>
-      </div>
-
-      <div className="grid gap-5 lg:grid-cols-[repeat(3,minmax(0,1fr))]">
-        <Section title="To do by age" sub="How long items have waited for a reviewer"
-          action={<Link href={`/${bot}/servicenow`} className="shrink-0 text-xs font-medium text-ink underline">Open To do</Link>}>
-          <Bars rows={d.todo.ages.map((a) => ({ label: a.label, value: a.count }))} label="To do by age" />
-          {kinds.length > 0 && (
-            <div className="mt-5 border-t border-line pt-3">
-              <p className="mb-1.5 text-xs font-medium text-muted">What is waiting</p>
-              <ul className="space-y-1 text-[13px]">{kinds.map(([k, n]) => (
-                <li key={k} className="flex justify-between"><span>{KIND_LABEL[k as SnKind]?.label ?? k}</span><span className="tabular-nums">{n}</span></li>
-              ))}</ul>
-            </div>
-          )}
-        </Section>
-
-        <Section title="AI suggestions" sub={`${plural(d.ai.suggested, "suggestion")} from changed web pages, last ${d.weeks} weeks`}>
-          {d.ai.suggested ? <SegmentedBar parts={ai} label="AI suggestions by outcome" /> :
-            <p className="rounded-xl bg-subtle px-3 py-4 text-center text-xs text-muted">No suggestions yet. They appear when a linked web page changes.</p>}
-          <dl className="mt-5 space-y-2 text-[13px]">
-            <div className="flex justify-between"><dt className="text-muted">Accepted, of those decided</dt><dd className="tabular-nums">{pct(d.ai.accepted, d.ai.accepted + d.ai.rejected)}</dd></div>
-            <div className="flex justify-between"><dt className="text-muted">Typical time to a decision</dt><dd>{d.ai.median_hours === null ? "—" : duration(d.ai.median_hours)}</dd></div>
-          </dl>
-        </Section>
-
-        <Section title="Kept current by a web page" sub="Live articles whose category, or the article itself, has a linked web page"
-          action={<Link href={`/${bot}/servicenow/web-pages`} className="shrink-0 text-xs font-medium text-ink underline">Web pages</Link>}>
-          <p className="mb-2 text-[28px] font-semibold leading-none">{pct(d.coverage.covered, d.coverage.live)}</p>
-          <Meter value={d.coverage.covered} total={d.coverage.live} />
-          <p className="mt-2 text-xs text-muted">{d.coverage.covered} of {plural(d.coverage.live, "live article")}</p>
-          {d.coverage.gaps.length > 0 && (
-            <div className="mt-4 border-t border-line pt-3">
-              <p className="mb-1.5 text-xs font-medium text-muted">Most live articles without a web page</p>
-              <ul className="space-y-1 text-[13px]">{d.coverage.gaps.map((g) => (
-                <li key={g.category_id} className="flex gap-2"><span className="min-w-0 flex-1 truncate" title={g.category}>{g.category.split(" > ").slice(-2).join(" › ")}</span><span className="shrink-0 tabular-nums">{g.articles}</span></li>
-              ))}</ul>
-            </div>
-          )}
-        </Section>
-      </div>
-
-      <div className="grid gap-5 lg:grid-cols-[repeat(3,minmax(0,1fr))]">
-        <Section title="Web page checks" sub={`In this period. Checks that found no change aren't counted.${d.pages.last_checked ? ` Last check ${new Date(d.pages.last_checked).toLocaleString()}.` : ""}`}>
-          <dl className="grid grid-cols-3 gap-2 text-center">
-            {[["Page changed", d.pages.checks.changed], ["Full review", d.pages.checks.reviewed], ["Failed", d.pages.checks.error]].map(([l, n]) => (
-              <div key={l} className="rounded-xl bg-subtle px-2 py-3"><dd className="text-lg font-semibold tabular-nums">{n}</dd><dt className="text-xs text-muted">{l}</dt></div>
-            ))}
-          </dl>
-          {d.pages.broken.length > 0 ? (
-            <div className="mt-4 border-t border-line pt-3">
-              <p className="mb-1.5 text-xs font-medium text-muted">Needs attention</p>
-              <ul className="space-y-1.5 text-[13px]">{d.pages.broken.map((p) => (
-                <li key={p.id}><a href={p.url} target="_blank" rel="noreferrer" className="block truncate hover:underline">{p.title}</a>
-                  <span className="text-xs text-orange-700">{p.status === "error" ? "Can't be read now" : "Readable again"}{p.failures > 0 && ` · failed ${plural(p.failures, "time")} in this period`}</span></li>
-              ))}</ul>
-            </div>
-          ) : <p className="mt-4 text-xs text-muted">No page failed in this period.</p>}
-        </Section>
-
-        <Section title="Reviewers" sub={`Decisions per person, last ${d.weeks} weeks`}>
-          {d.decisions.people.length ? (
-            <Bars rows={d.decisions.people.map((p) => ({ label: p.name, value: p.count }))} label="Decisions per person" />
-          ) : <p className="text-xs text-muted">No decisions in this period.</p>}
-        </Section>
-
-        {rel ? (
-          <Section title="Releases" sub="What the chatbot reads"
-            action={<Link href={`/${bot}/servicenow/publish`} className="shrink-0 text-xs font-medium text-ink underline">Release</Link>}>
-            {rel.latest ? (
-              <p className="text-[13px]">Version <b>{rel.latest.number}</b>, released {ago(rel.latest.days)} by {rel.latest.by}.</p>
-            ) : <p className="text-[13px]">No release yet.</p>}
-            <p className={`mt-1 text-xs ${rel.unreleased ? "text-orange-700" : "text-muted"}`}>
-              {rel.unreleased ? `${plural(rel.unreleased, "published change")} not released yet` : "Everything published is released"}
-            </p>
-            {rel.recent.length > 0 && (
-              <ul className="mt-4 space-y-1.5 border-t border-line pt-3 text-[13px]">{rel.recent.map((v) => (
-                <li key={v.number} className="flex gap-2"><span className="w-8 shrink-0 font-medium">v{v.number}</span>
-                  <span className="min-w-0 flex-1 truncate text-muted" title={v.note}>{v.note || "—"}</span>
-                  <span className="shrink-0 text-xs text-muted">{day(v.at)}</span></li>
-              ))}</ul>
-            )}
-          </Section>
-        ) : (
-          <Section title="Oldest in To do" sub="Waiting the longest">
-            <ul className="space-y-1.5 text-[13px]">{d.todo.oldest.map((a) => (
-              <li key={a.id} className="flex gap-2"><Link href={`/${bot}/servicenow/article/${a.id}`} className="min-w-0 flex-1 truncate hover:underline">{a.title}</Link>
-                <span className="shrink-0 text-xs text-muted">{plural(a.days, "day")}</span></li>
-            ))}</ul>
-          </Section>
-        )}
+        </section>
       </div>
       <p className="text-xs text-muted">Updated {new Date(d.generated_at).toLocaleString()}. Weeks start on Monday (UTC).</p>
     </div>
   );
 }
+
+const Heading = ({ title, sub }: { title: string; sub?: string }) => (
+  <div className="mb-3"><h2 className="text-[15px] font-semibold tracking-tight text-ink">{title}</h2>{sub && <p className="text-xs text-muted">{sub}</p>}</div>
+);
+const Panel = ({ children, className }: { children: ReactNode; className?: string }) => <div className={cn("overflow-hidden rounded-2xl border border-line bg-white", className)}>{children}</div>;
