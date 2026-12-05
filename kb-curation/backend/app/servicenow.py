@@ -24,7 +24,7 @@ from .crawler import canon
 from .db import SessionLocal
 from .diffing import line_diff
 from .extract import extract, norm
-from .models import Activity, Chatbot, SnArticle, SnArticleEvent, SnCategory, SnLink, SnLinkEvent, SnVersion, now
+from .models import Activity, CbEntry, Chatbot, SnArticle, SnArticleEvent, SnCategory, SnLink, SnLinkEvent, SnVersion, now
 from .sn_html import article_content
 
 STATES = ("draft", "review", "published", "pending_retirement", "retired")
@@ -262,15 +262,23 @@ def import_kb(db: Session, bot: Chatbot, kb: dict, actor: str) -> dict:
         if a is not None and a.sn_updated == updated:         # ServiceNow has not changed it since the last import
             stats["articles_kept"] += int(a.app_changed)
             continue
-        if a is not None and a.app_changed:                   # changed in both places: a person decides
+        # a suggestion from the AI or an edit by a person is work done here, even before anyone decided on it
+        waiting = a is not None and a.p_kind in ("update", "new", "remove", "edit", "written", "servicenow")
+        if a is not None and (a.app_changed or waiting):      # changed in both places: a person decides
             stats["articles_conflict"] += 1
-            if status == "retired" and a.status == "published":
+            handled = True
+            if status == "retired" and a.status == "published" and not has_proposal(a):
                 a.status, a.p_kind, a.p_reason = "pending_retirement", "remove", "Retired in ServiceNow"
             elif a.status == "published" and not has_proposal(a) and (title, text) != (a.title, a.content):
                 a.p_title, a.p_content, a.p_category_id = title, text, cat_id
                 a.p_stage, a.p_kind, a.p_reason = "review", "servicenow", "Changed in ServiceNow"
-            log(db, a, "servicenow_changed", actor, state=status, title=title, content=text)
-            a.sn_updated = updated
+            elif (title, text) != (a.title, a.content) or (status == "retired") != (a.status == "retired"):
+                handled = False                               # something else is waiting on it: offer this change again next import
+            if (a.sn_content, a.sn_state) != (text, main.get("state")):
+                log(db, a, "servicenow_changed", actor, state=status, title=title, content=text)
+            a.sn_content, a.sn_state = text, main.get("state")   # the "ServiceNow original" is always the latest ServiceNow text
+            if handled:
+                a.sn_updated = updated
             continue
         if a is None:
             a = SnArticle(chatbot_id=bot.id)
@@ -278,6 +286,7 @@ def import_kb(db: Session, bot: Chatbot, kb: dict, actor: str) -> dict:
             stats["articles_new"] += 1
         else:
             stats["articles_refreshed"] += 1
+        before = (a.status, a.title, a.content) if a.id else None
         clear_proposal(a)
         a.status, a.sys_id, a.number, a.labels = status, main["sys_id"], main.get("number"), import_flags(main)
         a.sn_state, a.sn_template, a.valid_to, a.sn_updated = main.get("state"), main.get("template"), main.get("valid_to"), updated
@@ -293,6 +302,9 @@ def import_kb(db: Session, bot: Chatbot, kb: dict, actor: str) -> dict:
             a.p_stage, a.p_kind = sn_state(pending.get("state")), "import"
         db.flush()
         log(db, a, "imported", actor, number=a.number, state=a.sn_state)
+        if before and before != (a.status, a.title, a.content) and (before[0] in RELEASED or a.status in RELEASED):
+            a.revision += 1                                   # its published text or state changed: a release must show it
+            _to_chatbot(db, a, actor)
     record(db, bot.id, "import", actor, f"Imported from ServiceNow: {stats['articles_new']} new articles, "
            f"{stats['articles_refreshed']} updated from ServiceNow, {stats['articles_conflict']} changed in both places, "
            f"{stats['articles_merged']} duplicates merged, {stats['categories']} categories", **stats)
@@ -308,6 +320,8 @@ def _merge(db: Session, keep: SnArticle, others: list[SnArticle], actor: str) ->
         l.article_id = keep.id
     for e in db.scalars(select(SnArticleEvent).where(SnArticleEvent.article_id.in_(ids))):
         e.article_id = keep.id
+    for ce in db.scalars(select(CbEntry).where(CbEntry.sn_article_id.in_(ids))):
+        ce.sn_article_id = keep.id
     if any(o.app_changed for o in others):
         edited = sorted((r for r in [keep, *others] if r.app_changed), key=lambda r: r.updated_at)
         for r in edited[:-1]:
@@ -929,6 +943,21 @@ def draft(db: Session, bot: Chatbot) -> dict:
     waiting = db.scalar(select(func.count()).select_from(SnArticle).where(SnArticle.chatbot_id == bot.id, todo_clause())) or 0
     return {"base_version": last.number if last else None, "next_version": (last.number if last else 0) + 1,
             "changes": changes, "counts": publish.counts(changes), "total": len(items), "waiting_review": waiting}
+
+
+_UNRELEASED: dict[int, tuple[tuple, int]] = {}             # bot id -> (what it was computed from, count)
+
+
+def unreleased(db: Session, bot: Chatbot) -> int:
+    """How many published changes the next release would hold. The menu asks every few seconds, so the answer is
+    kept until an article or the latest release changes."""
+    last = db.scalar(select(func.max(SnVersion.id)).where(SnVersion.chatbot_id == bot.id))
+    stamp = db.execute(select(func.max(SnArticle.updated_at), func.count()).where(SnArticle.chatbot_id == bot.id)).one()
+    key = (last, stamp[0], stamp[1])
+    hit = _UNRELEASED.get(bot.id)
+    if hit is None or hit[0] != key:
+        hit = _UNRELEASED[bot.id] = (key, len(draft(db, bot)["changes"]))
+    return hit[1]
 
 
 def publish_version(db: Session, bot: Chatbot, note: str, actor: str) -> SnVersion:

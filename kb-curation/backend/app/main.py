@@ -246,7 +246,10 @@ def chatbots(user: User = Depends(current_user), db: Session = Depends(get_db)):
         sn_waiting = db.scalar(select(func.count()).select_from(SnArticle).where(SnArticle.chatbot_id == b.id, servicenow.todo_clause(),
                                                                                   article_in(cats)))
         out.append({"id": b.id, "key": b.key, "name": b.name, "description": b.description, "waiting": waiting, "sn_waiting": sn_waiting,
-                    "cb_waiting": chatbot_kb.waiting(db, b.id) if cats is None else 0})
+                    "cb_waiting": chatbot_kb.waiting(db, b.id) if cats is None else 0,
+                    # the two "saved but not sent out yet" buckets, for the menu badges
+                    "sn_unreleased": servicenow.unreleased(db, b) if user.is_admin else 0,
+                    "cb_unpublished": chatbot_kb.unpublished(db, b) if cats is None else 0})
     return out
 
 

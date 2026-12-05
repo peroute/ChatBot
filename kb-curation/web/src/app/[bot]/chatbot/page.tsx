@@ -6,7 +6,7 @@ import { API, api, useApi } from "@/lib/api";
 import type { CbCategories, CbEntry, CbOverview } from "@/lib/cb";
 import { useUrlState } from "@/lib/url-state";
 import { useBot } from "@/components/shell";
-import { Badge, Button, Card, Empty, ErrorNote, inputCls, Loading, Page, PageHeader, useToast } from "@/components/ui";
+import { Badge, Button, Card, Empty, ErrorNote, inputCls, Loading, Page, PageHeader, paged, Pager, useToast } from "@/components/ui";
 import { cn } from "@/lib/utils";
 
 export default function ChatbotKbPage() {
@@ -19,6 +19,7 @@ export default function ChatbotKbPage() {
   const list = useApi<CbEntry[]>(`/api/chatbots/${bot}/chatbot/entries?view=kb${cat ? `&category_id=${cat}` : ""}${q.trim() ? `&q=${encodeURIComponent(q.trim())}` : ""}`);
   const file = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState<"" | "load" | "sync">("");
+  const [pageNo, setPageNo] = useState(1);
   const d = o.data;
   const reload = () => { o.reload(); cats.reload(); list.reload(); };
 
@@ -79,11 +80,11 @@ export default function ChatbotKbPage() {
           </div>
           <div className="grid grid-cols-[280px_minmax(0,1fr)] items-start gap-5">
             <Card className="p-2">
-              <button onClick={() => setCat("")} className={cn("flex w-full items-center justify-between rounded-lg px-3 py-2 text-left text-[13px] font-medium", !cat ? "bg-ink text-white" : "hover:bg-neutral-100")}>
+              <button onClick={() => { setCat(""); setPageNo(1); }} className={cn("flex w-full items-center justify-between rounded-lg px-3 py-2 text-left text-[13px] font-medium", !cat ? "bg-ink text-white" : "hover:bg-neutral-100")}>
                 All <span className="tabular-nums opacity-70">{d.entries}</span>
               </button>
               {cats.data?.categories.map((c) => (
-                <button key={c.id} onClick={() => setCat(String(c.id))} title={c.links.length ? `Follows: ${c.links.map((l) => l.path).join("; ")}` : "Not linked to KB Curation"}
+                <button key={c.id} onClick={() => { setCat(String(c.id)); setPageNo(1); }} title={c.links.length ? `Follows: ${c.links.map((l) => l.path).join("; ")}` : "Not linked to KB Curation"}
                   className={cn("mt-0.5 flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-[13px]", cat === String(c.id) ? "bg-ink text-white" : "hover:bg-neutral-100")}>
                   <span className="min-w-0 flex-1 truncate">{c.name.split(" > ").slice(-2).join(" › ")}</span>
                   {c.waiting > 0 && <span className="rounded-full bg-brand px-1.5 text-[11px] font-semibold text-white">{c.waiting}</span>}
@@ -98,13 +99,14 @@ export default function ChatbotKbPage() {
             <div className="min-w-0">
               <div className="relative mb-3">
                 <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-neutral-400" />
-                <input className={cn(inputCls, "pl-9")} placeholder="Search the chatbot KB" value={q} onChange={(e) => setQ(e.target.value)} />
+                <input className={cn(inputCls, "pl-9")} placeholder="Search the chatbot KB" value={q} onChange={(e) => { setQ(e.target.value); setPageNo(1); }} />
               </div>
               {!list.data ? <Loading /> : list.data.length === 0 ? (
                 <Card><Empty icon={<Search className="size-5" />} title="No entries">{q ? "Try another search." : "Nothing in this category yet."}</Empty></Card>
               ) : (
+                <>
                 <Card className="divide-y divide-line">
-                  {list.data.map((e) => (
+                  {paged(list.data, pageNo, 20).rows.map((e) => (
                     <Link key={e.id} href={`/${bot}/chatbot/entry/${e.id}`} className="block px-5 py-4 hover:bg-subtle">
                       <p className="flex flex-wrap items-center gap-2 text-sm font-medium">
                         {e.title}
@@ -118,6 +120,8 @@ export default function ChatbotKbPage() {
                     </Link>
                   ))}
                 </Card>
+                <Pager page={paged(list.data, pageNo, 20).page} pages={paged(list.data, pageNo, 20).pages} total={list.data.length} size={20} onPage={setPageNo} noun="entry" many="entries" />
+                </>
               )}
             </div>
           </div>

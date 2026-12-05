@@ -5,7 +5,7 @@ import { Suspense, useState } from "react";
 import { useApi, type Change } from "@/lib/api";
 import { KIND_LABEL, type SnArticle, type SnKind, type SnLink, type SnOverview } from "@/lib/sn";
 import { useBot } from "@/components/shell";
-import { Badge, Button, Card, Empty, ErrorNote, inputCls, Loading, Page, PageHeader, type Tone } from "@/components/ui";
+import { Badge, Button, Card, Empty, ErrorNote, inputCls, Loading, Page, PageHeader, paged, Pager, type Tone } from "@/components/ui";
 import { cn, shortUrl } from "@/lib/utils";
 import { useHere, useUrlState } from "@/lib/url-state";
 
@@ -91,15 +91,15 @@ function Inner() {
             )
           ) : (
             <>
-              <Section title="In review" items={review} render={(a) => {
+              <Section title="In review" tone="amber" noun="article" items={review} render={(a) => {
                 const k = a.kind ? KIND_LABEL[a.kind] : KIND_LABEL.import;
                 return <Row key={a.id} href={open(a)} badge={k.label} tone={k.tone} title={a.title} line={a.reason || (a.reviewer ? `Written by ${a.reviewer}` : a.category) || ""} />;
               }} />
-              <Section title="Pending retirement" items={retire} render={(a) => <Row key={a.id} href={open(a)} badge="Retire?" tone="orange" title={a.title} line={a.reason || a.category || ""} />} />
+              <Section title="Pending retirement" tone="orange" noun="article" items={retire} render={(a) => <Row key={a.id} href={open(a)} badge="Retire?" tone="orange" title={a.title} line={a.reason || a.category || ""} />} />
             </>
           )}
 
-          <Section title="Needs attention" items={broken} render={(l) => (
+          <Section title="Needs attention" tone="red" noun="web page" items={broken} render={(l) => (
             <div key={l.url} className="flex items-center gap-3 px-5 py-3.5">
               <Badge tone="orange">Can&apos;t read page</Badge>
               <div className="min-w-0 flex-1">
@@ -119,12 +119,17 @@ function Inner() {
   );
 }
 
-function Section<T>({ title, items, render }: { title: string; items: T[]; render: (i: T) => React.ReactNode }) {
+const ACCENT = { amber: ["bg-amber-400", "border-l-amber-400"], orange: ["bg-orange-500", "border-l-orange-500"], red: ["bg-red-500", "border-l-red-500"] } as const;
+
+function Section<T>({ title, items, render, tone, noun }: { title: string; items: T[]; render: (i: T) => React.ReactNode; tone: keyof typeof ACCENT; noun: string }) {
+  const [page, setPage] = useState(1);
   if (!items.length) return null;
+  const pg = paged(items, page, 15);
   return (
     <>
-      <h2 className="mb-2 mt-6 flex items-center gap-2 text-sm font-semibold first:mt-0">{title} <span className="font-normal text-muted">{items.length}</span></h2>
-      <Card className="divide-y divide-line">{items.map(render)}</Card>
+      <h2 className="mb-2 mt-6 flex items-center gap-2 text-sm font-semibold first:mt-0"><span className={cn("size-2.5 rounded-full", ACCENT[tone][0])} />{title} <span className="font-normal text-muted">{items.length}</span></h2>
+      <Card className={cn("divide-y divide-line overflow-hidden border-l-4", ACCENT[tone][1])}>{pg.rows.map(render)}</Card>
+      <Pager page={pg.page} pages={pg.pages} total={items.length} size={15} onPage={setPage} noun={noun} />
     </>
   );
 }

@@ -5,7 +5,8 @@ import { useMemo, useState } from "react";
 import { api, useApi } from "@/lib/api";
 import type { SnCategory, SnLink } from "@/lib/sn";
 import { useBot } from "@/components/shell";
-import { Badge, Button, Card, Empty, ErrorNote, inputCls, Label, Loading, Modal, Page, PageHeader, useToast } from "@/components/ui";
+import { Badge, Button, Card, Empty, ErrorNote, inputCls, Label, Loading, Modal, Page, PageHeader, paged, Pager, Tabs, useToast } from "@/components/ui";
+import { useUrlState } from "@/lib/url-state";
 import { ago, cn, dateTime, plural, shortUrl } from "@/lib/utils";
 
 // const DAY = 24 * 3600 * 1000;   // used by the old layout, kept below
@@ -24,6 +25,8 @@ export default function SnWebPagesPage() {
   const bot = useBot();
   const toast = useToast();
   const [q, setQ] = useState("");
+  const [tab, setTab] = useUrlState<"pages" | "categories">("view", "pages");
+  const [pageNo, setPageNo] = useState(1);
   const [adding, setAdding] = useState<Group | "new" | null>(null);   // a group = add categories to that page
   const [moving, setMoving] = useState<Group | null>(null);
   const [removing, setRemoving] = useState<Group | null>(null);
@@ -41,6 +44,10 @@ export default function SnWebPagesPage() {
   const next = latest((links.data ?? []).map((l) => l.next_run_at), Math.min);
   const ql = q.toLowerCase().trim();
   const shown = groups.filter((g) => !ql || [title(g), g.url, ...g.links.map((l) => l.category ?? "")].some((s) => s.toLowerCase().includes(ql)));
+  const pg = paged(shown, pageNo, PAGE_SIZE);
+  const lastPull = latest((links.data ?? []).map((l) => l.last_checked_at), Math.max);
+  const broken = groups.filter(failed).length;
+  const waitingAll = (links.data ?? []).reduce((n, l) => n + (l.waiting ?? 0), 0);
 
   const call = async (fn: () => Promise<unknown>, done?: string) => {
     try {
@@ -51,7 +58,7 @@ export default function SnWebPagesPage() {
   const del = (ids: number[]) => Promise.all(ids.map((id) => api(`/api/servicenow/links/${id}`, { method: "DELETE" })));
 
   return (
-    <Page>
+    <Page wide>
       <PageHeader title="Web pages" description="Every page is checked at 12 pm and 3 pm (Lubbock time). When one changes, the AI suggests updates to the articles in its categories."
         actions={admin && cats.data?.categories.length ? <Button variant="primary" onClick={() => setAdding("new")}><Plus className="size-3.5" /> Add a web page</Button> : null} />
       {error && <ErrorNote>{error}</ErrorNote>}
@@ -61,20 +68,29 @@ export default function SnWebPagesPage() {
         <Card><Empty icon={<Globe className="size-5" />} title="No web pages yet" action={admin && <Button variant="primary" onClick={() => setAdding("new")}><Plus className="size-3.5" /> Add a web page</Button>}>Add the pages your articles are based on.</Empty></Card>
       ) : (
         <>
-          <div className="mb-3 flex items-center gap-4">
+          {/* when everything was last pulled, at a glance */}
+          <div className="mb-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            <Fact tone="blue" label="Last pulled" value={ago(lastPull)} sub={lastPull ? dateTime(lastPull) : "Not pulled yet"} />
+            <Fact tone="neutral" label="Next pull" value={next ? ago(next) : "—"} sub={next ? dateTime(next) : "No schedule"} />
+            <Fact tone={broken ? "orange" : "green"} label="Pages that can be read" value={`${groups.length - broken} of ${groups.length}`} sub={broken ? `${plural(broken, "page")} can't be read` : "All readable"} />
+            <Fact tone={waitingAll ? "violet" : "neutral"} label="New suggestions from pages" value={String(waitingAll)} sub={waitingAll ? "Waiting in To do" : "Nothing new"} href={waitingAll ? `/${bot}/servicenow` : undefined} />
+          </div>
+          <div className="mb-3 flex flex-wrap items-center gap-3">
+            <Tabs value={tab} onChange={(v) => { setTab(v); setPageNo(1); }} items={[{ value: "pages", label: "Web pages", count: groups.length }, { value: "categories", label: "By category", count: cats.data.categories.filter((c) => c.open).length }]} />
             <div className="relative w-72">
               <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-neutral-400" />
-              <input className={cn(inputCls, "pl-9")} placeholder="Find a page or category" value={q} onChange={(e) => setQ(e.target.value)} />
+              <input className={cn(inputCls, "pl-9")} placeholder="Find a page or category" value={q} onChange={(e) => { setQ(e.target.value); setPageNo(1); }} />
             </div>
-            {next && <p className="text-[13px] text-muted" title={dateTime(next)}>Next check for all pages: <b className="text-ink">{dateTime(next)}</b></p>}
           </div>
+          {tab === "categories" ? <ByCategory bot={bot} cats={cats.data.categories} q={ql} /> : <>
           <Card className="overflow-x-auto">
             <table className="w-full text-left text-[13px]">
               <thead className="border-b border-line bg-subtle text-xs text-muted">
                 <tr>{["Page", "Categories", "Last checked", "Last changed", "Status", ""].map((h) => <th key={h} className="px-4 py-2.5 font-medium first:pl-5">{h}</th>)}</tr>
               </thead>
               <tbody className="divide-y divide-line">
-                {shown.map((g) => {
+                {pg.rows.map((g) => {
+                  const waiting = g.links.reduce((n, l) => n + (l.waiting ?? 0), 0);
                   const err = g.links.find((l) => l.error)?.error;
                   const checked = latest(g.links.map((l) => l.last_checked_at), Math.max);
                   const changed = latest(g.links.map((l) => l.last_changed_at), Math.max);
@@ -95,6 +111,7 @@ export default function SnWebPagesPage() {
                         {busy(g) ? <Badge tone="blue"><Loader2 className="size-3 animate-spin" /> Checking…</Badge>
                           : err ? <><Badge tone="orange">Can&apos;t be read</Badge><p className="mt-1 max-w-56 text-xs text-orange-700">{err}</p></>
                           : <Badge tone="green">OK</Badge>}
+                        {waiting > 0 && <Link href={`/${bot}/servicenow`} className="mt-1 block"><Badge tone="violet">{plural(waiting, "new suggestion")} in To do</Badge></Link>}
                       </td>
                       <td className="px-4 py-3">
                         <div className="flex flex-wrap justify-end gap-1.5">
@@ -111,6 +128,8 @@ export default function SnWebPagesPage() {
             </table>
             {shown.length === 0 && <p className="px-5 py-8 text-center text-sm text-muted">No page matches.</p>}
           </Card>
+          <Pager page={pg.page} pages={pg.pages} total={shown.length} size={PAGE_SIZE} onPage={setPageNo} noun="web page" />
+          </>}
         </>
       )}
       {adding && <AddPage bot={bot} cats={cats.data?.categories ?? []} group={adding === "new" ? null : adding} onClose={() => setAdding(null)} onDone={() => { setAdding(null); links.reload(); }} />}
@@ -125,6 +144,82 @@ export default function SnWebPagesPage() {
 }
 
 type Call = (fn: () => Promise<unknown>, done?: string) => Promise<void>;
+const PAGE_SIZE = 12;
+const FACT = { blue: "border-blue-200 bg-blue-50/60", green: "border-emerald-200 bg-emerald-50/60", orange: "border-orange-200 bg-orange-50/70", violet: "border-violet-200 bg-violet-50/60", neutral: "border-line bg-white" } as const;
+
+function Fact({ label, value, sub, tone, href }: { label: string; value: string; sub: string; tone: keyof typeof FACT; href?: string }) {
+  const body = <><p className="text-xs text-muted">{label}</p><p className="mt-0.5 text-lg font-semibold">{value}</p><p className="text-xs text-muted">{sub}</p></>;
+  const cls = cn("block rounded-2xl border px-4 py-3", FACT[tone]);
+  return href ? <Link href={href} className={cn(cls, "hover:shadow-sm")}>{body}</Link> : <div className={cls}>{body}</div>;
+}
+
+type Feed = "own" | "parent" | "none";
+/** Every category with the web page that keeps it current: its own, one it gets from a parent category, or none. */
+function ByCategory({ bot, cats, q }: { bot: string; cats: SnCategory[]; q: string }) {
+  const [show, setShow] = useState<"all" | Feed>("all");
+  const [withArticles, setWithArticles] = useState(true);
+  const [pageNo, setPageNo] = useState(1);
+  const rows = useMemo(() => {
+    const by = new Map(cats.map((c) => [c.id, c]));
+    return cats.filter((c) => c.open).map((c) => {
+      let from: SnCategory | undefined = c;
+      while (from && from.links.length === 0) from = from.parent_id ? by.get(from.parent_id) : undefined;
+      const feed: Feed = c.links.length ? "own" : from ? "parent" : "none";
+      const pages = from?.links ?? [];
+      return { c, feed, from, pages, pulled: latest(pages.map((l) => l.last_checked_at), Math.max), changed: latest(pages.map((l) => l.last_changed_at), Math.max) };
+    });
+  }, [cats]);
+  const base = rows.filter((r) => (!withArticles || r.c.total > 0) && (!q || r.c.path.toLowerCase().includes(q) || r.pages.some((l) => l.url.toLowerCase().includes(q))));
+  const count = (f: Feed) => base.filter((r) => r.feed === f).length;
+  const shown = base.filter((r) => show === "all" || r.feed === show);
+  const pg = paged(shown, pageNo, 15);
+  const pick = (v: "all" | Feed) => { setShow(v); setPageNo(1); };
+  return (
+    <>
+      <div className="mb-3 flex flex-wrap items-center gap-2 text-[13px]">
+        {([["all", "All", base.length, "bg-ink text-white"], ["own", "Has its own page", count("own"), "bg-emerald-600 text-white"],
+           ["parent", "Uses a parent's page", count("parent"), "bg-blue-600 text-white"], ["none", "No web page", count("none"), "bg-orange-500 text-white"]] as const).map(([v, l, n, on]) => (
+          <button key={v} onClick={() => pick(v)} aria-pressed={show === v}
+            className={cn("rounded-full px-3 py-1 font-medium transition-colors", show === v ? on : "bg-neutral-100 text-neutral-700 hover:bg-neutral-200")}>{l} <span className="tabular-nums opacity-80">{n}</span></button>
+        ))}
+        <label className="ml-auto flex items-center gap-1.5 text-xs text-muted"><input type="checkbox" checked={withArticles} onChange={(e) => { setWithArticles(e.target.checked); setPageNo(1); }} /> Only categories with articles</label>
+      </div>
+      <Card className="overflow-x-auto">
+        <table className="w-full text-left text-[13px]">
+          <thead className="border-b border-line bg-subtle text-xs text-muted">
+            <tr>{["Category", "Articles", "Fetched from", "Last pulled", "Last changed"].map((h) => <th key={h} className="px-4 py-2.5 font-medium first:pl-5">{h}</th>)}</tr>
+          </thead>
+          <tbody className="divide-y divide-line">
+            {pg.rows.map(({ c, feed, from, pages, pulled, changed }) => (
+              <tr key={c.id} className={cn("align-top", feed === "none" && "bg-orange-50/40")}>
+                <td className="max-w-80 py-3 pl-5 pr-4">
+                  <p className="flex items-center gap-2 font-medium"><span className={cn("size-2 shrink-0 rounded-full", feed === "own" ? "bg-emerald-500" : feed === "parent" ? "bg-blue-500" : "bg-orange-400")} />{c.name}</p>
+                  {c.path !== c.name && <p className="truncate pl-4 text-xs text-muted" title={c.path}>{c.path.split(" > ").slice(0, -1).join(" › ")}</p>}
+                </td>
+                <td className="whitespace-nowrap px-4 py-3 tabular-nums">
+                  <Link href={`/${bot}/servicenow/kb?category=${c.id}`} className="hover:underline">{c.published} published</Link>
+                  {c.waiting > 0 && <span className="ml-1.5 text-xs text-brand">· {c.waiting} in To do</span>}
+                </td>
+                <td className="px-4 py-3">
+                  {feed === "none" ? <Badge tone="orange">No web page</Badge> : (
+                    <div className="space-y-1">
+                      {feed === "parent" && <p className="text-xs text-blue-700">From “{from!.name}”</p>}
+                      {pages.map((l) => <a key={l.id} href={l.url} target="_blank" rel="noreferrer" className="block max-w-72 truncate text-neutral-700 underline decoration-neutral-300 hover:text-ink" title={l.url}>{l.label || l.title || shortUrl(l.url)}</a>)}
+                    </div>
+                  )}
+                </td>
+                <td className="whitespace-nowrap px-4 py-3 text-muted" title={pulled ? dateTime(pulled) : undefined}>{feed === "none" ? "—" : ago(pulled)}</td>
+                <td className="whitespace-nowrap px-4 py-3 text-muted" title={changed ? dateTime(changed) : undefined}>{changed ? ago(changed) : "—"}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        {shown.length === 0 && <p className="px-5 py-8 text-center text-sm text-muted">No category matches.</p>}
+      </Card>
+      <Pager page={pg.page} pages={pg.pages} total={shown.length} size={15} onPage={setPageNo} noun="category" many="categories" />
+    </>
+  );
+}
 
 function Chips({ g, admin, call, del, onAdd }: { g: Group; admin: boolean; call: Call; del: (ids: number[]) => Promise<unknown>; onAdd: () => void }) {
   return (

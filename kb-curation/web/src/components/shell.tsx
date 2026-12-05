@@ -7,9 +7,9 @@ import { api, useApi } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { Button, inputCls, Label, Modal, useToast } from "./ui";
 
-type Bot = { key: string; name: string; description: string; waiting: number; sn_waiting?: number; cb_waiting?: number };
+type Bot = { key: string; name: string; description: string; waiting: number; sn_waiting?: number; cb_waiting?: number; sn_unreleased?: number; cb_unpublished?: number };
 
-const NAV: { group?: string; items: { href: string; label: string; icon: typeof Globe; badge?: "web" | "sn" | "cb"; exact?: boolean }[] }[] = [
+const NAV: { group?: string; items: { href: string; label: string; icon: typeof Globe; badge?: "web" | "sn" | "cb" | "rel" | "pub"; exact?: boolean; admin?: boolean }[] }[] = [
   // Previous architecture, hidden for now:
   /*
   { items: [{ href: "", label: "Overview", icon: LayoutDashboard }] },
@@ -33,6 +33,7 @@ const NAV: { group?: string; items: { href: string; label: string; icon: typeof 
     { href: "/servicenow/kb", label: "Knowledge base", icon: BookOpenCheck },
     { href: "/servicenow/web-pages", label: "Web pages", icon: Globe },
     { href: "/servicenow/changes", label: "Page changes", icon: GitCompareArrows },
+    { href: "/servicenow/publish", label: "Release", icon: Rocket, badge: "rel", admin: true },
     { href: "/history", label: "History", icon: History },
     { href: "/servicenow/insights", label: "Insights", icon: ChartColumn },
   ] },
@@ -41,7 +42,7 @@ const NAV: { group?: string; items: { href: string; label: string; icon: typeof 
     { href: "/chatbot", label: "Chatbot KB", icon: BotIcon, exact: true },
     { href: "/chatbot/review", label: "Review", icon: ListChecks, badge: "cb" },
     { href: "/chatbot/links", label: "Categories and links", icon: Link2 },
-    { href: "/chatbot/publish", label: "Publish", icon: Rocket },
+    { href: "/chatbot/publish", label: "Publish", icon: Rocket, badge: "pub" },
   ] },
 ];
 
@@ -119,15 +120,17 @@ export function Shell({ children }: { children: ReactNode }) {
           {NAV.map((g, gi) => (
             <div key={gi} className="mt-3">
               {g.group && <div className="px-2.5 pb-1 text-[11px] font-medium uppercase tracking-wider text-neutral-500">{g.group}</div>}
-              {g.items.map((it) => {
+              {g.items.filter((it) => !it.admin || me?.is_admin).map((it) => {
                 const href = `/${bot}${it.href}`;
                 const active = it.href === "" || it.exact ? path === href : path.startsWith(href);
-                const count = it.badge === "web" ? current?.waiting : it.badge === "sn" ? current?.sn_waiting : it.badge === "cb" ? current?.cb_waiting : 0;
+                const count = it.badge === "web" ? current?.waiting : it.badge === "sn" ? current?.sn_waiting : it.badge === "cb" ? current?.cb_waiting
+                  : it.badge === "rel" ? current?.sn_unreleased : it.badge === "pub" ? current?.cb_unpublished : 0;
+                const ready = it.badge === "rel" || it.badge === "pub";   // approved and waiting to go out: blue, not the scarlet "needs a decision"
                 return (
                   <Link key={it.href} href={href} className={cn("mb-0.5 flex h-8 items-center gap-2.5 rounded-lg px-2.5 text-[13px] font-medium transition-colors", active ? NAV_ON : NAV_OFF)}>
                     <it.icon className="size-4" strokeWidth={1.8} />
                     <span className="flex-1">{it.label}</span>
-                    {!!count && <span className={cn("rounded-full px-1.5 py-px text-[11px] font-semibold tabular-nums", active ? "bg-white text-brand" : "bg-brand text-white")}>{count > 999 ? "999+" : count}</span>}
+                    {!!count && <span title={ready ? "Approved, not sent out yet" : "Waiting for a decision"} className={cn("rounded-full px-1.5 py-px text-[11px] font-semibold tabular-nums", active ? "bg-white text-brand" : ready ? "bg-sky-400/90 text-[#0b1f33]" : "bg-brand text-white")}>{count > 999 ? "999+" : count}</span>}
                   </Link>
                 );
               })}

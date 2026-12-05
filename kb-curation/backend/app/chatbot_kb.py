@@ -456,6 +456,20 @@ def draft(db: Session, bot: Chatbot) -> dict:
             "counts": web_publish.counts(changes), "total": len(items), "waiting_review": waiting(db, bot.id)}
 
 
+_UNPUBLISHED: dict[int, tuple[tuple, int]] = {}
+
+
+def unpublished(db: Session, bot: Chatbot) -> int:
+    """How many approved changes the next chatbot KB version would hold (kept until an entry or the latest version changes)."""
+    last = db.scalar(select(func.max(CbVersion.id)).where(CbVersion.chatbot_id == bot.id))
+    stamp = db.execute(select(func.max(CbEntry.updated_at), func.count()).where(CbEntry.chatbot_id == bot.id)).one()
+    key = (last, stamp[0], stamp[1])
+    hit = _UNPUBLISHED.get(bot.id)
+    if hit is None or hit[0] != key:
+        hit = _UNPUBLISHED[bot.id] = (key, len(draft(db, bot)["changes"]))
+    return hit[1]
+
+
 def publish_version(db: Session, bot: Chatbot, note: str, actor: str) -> CbVersion:
     d = draft(db, bot)
     if not d["changes"]:

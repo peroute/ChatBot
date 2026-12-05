@@ -217,3 +217,33 @@ export function ToastProvider({ children }: { children: ReactNode }) {
     </ToastCtx.Provider>
   );
 }
+
+// ── Pager: numbered pages instead of one endless list ────────────────────────
+/** The slice of `items` for `page` (1-based) and the page count; a page past the end falls back to the last one. */
+export function paged<T>(items: T[], page: number, size: number): { rows: T[]; pages: number; page: number } {
+  const pages = Math.max(1, Math.ceil(items.length / size));
+  const p = Math.min(Math.max(1, page), pages);
+  return { rows: items.slice((p - 1) * size, p * size), pages, page: p };
+}
+
+export function Pager({ page, pages, total, size, onPage, noun = "item", many }: { page: number; pages: number; total: number; size: number; onPage: (p: number) => void; noun?: string; many?: string }) {
+  if (total <= size) return null;
+  const near = [...new Set([1, 2, page - 1, page, page + 1, pages - 1, pages])].filter((p) => p >= 1 && p <= pages).sort((a, b) => a - b);
+  const btn = "flex h-8 min-w-8 items-center justify-center rounded-lg px-2 text-[13px] font-medium tabular-nums";
+  return (
+    <nav aria-label="Pages" className="mt-3 flex flex-wrap items-center justify-between gap-3">
+      <p className="text-xs text-muted">{(page - 1) * size + 1}–{Math.min(page * size, total)} of {total.toLocaleString()} {total === 1 ? noun : many ?? `${noun}s`}</p>
+      <div className="flex items-center gap-1">
+        <button className={cn(btn, "text-neutral-600 hover:bg-neutral-100 disabled:opacity-40 disabled:hover:bg-transparent")} disabled={page === 1} onClick={() => onPage(page - 1)}>← Previous</button>
+        {near.map((p, i) => (
+          <span key={p} className="flex items-center gap-1">
+            {i > 0 && p - near[i - 1] > 1 && <span className="px-1 text-neutral-400">…</span>}
+            <button aria-current={p === page ? "page" : undefined} onClick={() => onPage(p)}
+              className={cn(btn, p === page ? "bg-ink text-white" : "text-neutral-600 hover:bg-neutral-100")}>{p}</button>
+          </span>
+        ))}
+        <button className={cn(btn, "text-neutral-600 hover:bg-neutral-100 disabled:opacity-40 disabled:hover:bg-transparent")} disabled={page === pages} onClick={() => onPage(page + 1)}>Next →</button>
+      </div>
+    </nav>
+  );
+}

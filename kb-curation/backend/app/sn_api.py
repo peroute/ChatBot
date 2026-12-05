@@ -172,7 +172,9 @@ def links(bot: Chatbot = Depends(get_bot), db: Session = Depends(get_db)):
     newest = select(func.max(SnLinkEvent.id)).where(SnLinkEvent.chatbot_id == bot.id, SnLinkEvent.kind == "changed").group_by(SnLinkEvent.link_id)
     last = {lid: {"id": i, "added": a, "removed": r} for lid, i, a, r in db.execute(   # each link's newest change, for the table
         select(SnLinkEvent.link_id, SnLinkEvent.id, SnLinkEvent.added, SnLinkEvent.removed).where(SnLinkEvent.id.in_(newest)))}
-    return [link_dict(l, cats, busy, last.get(l.id))
+    waiting = dict(db.execute(select(SnArticle.p_link_id, func.count()).where(   # suggestions from each page still in To do
+        SnArticle.chatbot_id == bot.id, SnArticle.p_link_id.is_not(None), sn.todo_clause()).group_by(SnArticle.p_link_id)).all())
+    return [{**link_dict(l, cats, busy, last.get(l.id)), "waiting": waiting.get(l.id, 0)}
             for l in db.scalars(select(SnLink).where(SnLink.chatbot_id == bot.id).order_by(SnLink.id.desc()))]
 
 
