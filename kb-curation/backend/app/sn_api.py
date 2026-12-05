@@ -64,7 +64,7 @@ def shown(a: SnArticle) -> dict:
 def article_dict(a: SnArticle, cats: dict[int, SnCategory], full: bool = False) -> dict:
     s = shown(a)
     c = cats.get(s["category_id"])
-    d = {"id": a.id, "status": a.status, "p_stage": a.p_stage, "flags": a.labels or [], **s, "category": c.path if c else None, "number": a.number, "sn_state": a.sn_state,
+    d = {"id": a.id, "status": a.status, "p_stage": a.p_stage, "flags": a.labels or [], "keywords": a.keywords or [], **s, "category": c.path if c else None, "number": a.number, "sn_state": a.sn_state,
          "kb_url": sn.kb_url(a.number), "kind": a.p_kind, "reason": a.p_reason, "has_approved": a.content is not None,
          "edited": a.p_edited, "reviewer": a.reviewer, "reviewed_at": a.reviewed_at, "detected_at": a.detected_at,
          "updated_at": a.updated_at, "revision": a.revision, "link_id": a.p_link_id, "event_id": a.p_event_id}
@@ -294,7 +294,7 @@ def articles(status: str = "queue", category: int | None = None, sub: bool = Tru
             continue
         if kind and (a.p_kind or "") != kind:
             continue
-        if ql and ql not in f"{s['title']} {s['content']} {a.number or ''}".lower():
+        if ql and ql not in f"{s['title']} {s['content']} {a.number or ''} {' '.join(a.keywords or [])}".lower():
             continue
         total += 1
         if offset < total <= offset + min(limit, 500):

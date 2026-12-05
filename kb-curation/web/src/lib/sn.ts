@@ -8,7 +8,7 @@ export type SnLinkStatus = "pending" | "ok" | "error" | "checking";
 export type WordSeg = { t: "=" | "-" | "+"; s: string };
 
 export type SnArticle = {
-  id: number; status: SnState; p_stage: "draft" | "review" | null; flags: string[]; title: string; excerpt?: string; content?: string; category_id: number | null; category: string | null;
+  id: number; status: SnState; p_stage: "draft" | "review" | null; flags: string[]; keywords: string[]; title: string; excerpt?: string; content?: string; category_id: number | null; category: string | null;
   number: string | null; sn_state: string | null; kb_url: string | null; kind: SnKind | null; reason: string | null;
   has_approved: boolean; edited: boolean; reviewer: string | null; reviewed_at: string | null; detected_at: string; updated_at: string;
   revision: number; link_id: number | null; event_id: number | null;

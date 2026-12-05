@@ -214,6 +214,11 @@ function Inner() {
               <Button size="sm" type="submit" disabled={!newFlag.trim()}>Add</Button>
             </form>
           </Field>
+          {a.keywords.length > 0 && (
+            <Field label="Keywords from ServiceNow">
+              <div className="flex flex-wrap gap-1">{a.keywords.map((k) => <span key={k} className="rounded-md bg-sky-50 px-1.5 py-0.5 text-xs text-sky-900">{k}</span>)}</div>
+            </Field>
+          )}
           <Field label="Release">{a.in_release ? `In the last release: version ${a.in_release}` : "Not in the last release"}</Field>
           <Field label="Category">{a.category ?? "No category"}</Field>
           <Field label="Kept up to date by">
