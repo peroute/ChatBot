@@ -97,7 +97,7 @@ export function Shell({ children }: { children: ReactNode }) {
             <ChevronsUpDown className="size-3.5 text-neutral-500" />
           </button>
           {open && (
-            <div className="rise absolute left-3 right-3 top-full z-30 mt-1 rounded-xl border border-line bg-white p-1 shadow-lg">
+            <div className="rise absolute left-3 right-3 top-full z-30 mt-1 rounded-xl border border-line bg-white p-1 text-ink shadow-lg">
               {bots?.map((b) => (
                 <button key={b.key} onClick={() => { setOpen(false); router.push(`/${b.key}/servicenow`); }} className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[13px] hover:bg-neutral-100">
                   <span className="flex-1 truncate font-medium">{b.name}</span>
@@ -146,7 +146,7 @@ export function Shell({ children }: { children: ReactNode }) {
 
         <div className="relative border-t border-white/10 p-3" ref={meMenu}>
           {meOpen && (
-            <div className="rise absolute bottom-full left-3 right-3 z-30 mb-1 rounded-xl border border-line bg-white p-1 shadow-lg">
+            <div className="rise absolute bottom-full left-3 right-3 z-30 mb-1 rounded-xl border border-line bg-white p-1 text-ink shadow-lg">
               <Link href={`/${bot}/settings`} onClick={() => setMeOpen(false)} className="flex items-center gap-2 rounded-lg px-2 py-1.5 text-[13px] hover:bg-neutral-100">
                 <Settings className="size-3.5" /> Settings
               </Link>
