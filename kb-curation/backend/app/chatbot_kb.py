@@ -21,7 +21,7 @@ from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
 from . import publish as web_publish, sn_ai
-from .config import KB_DOC_WATCH_MINUTES, kb_doc_url
+from .config import CHATBOT_FEED_TOKEN, KB_DOC_WATCH_MINUTES, kb_doc_url
 from .db import SessionLocal
 from .cb_docx import parse
 from .models import Activity, CbCategory, CbEntry, CbEntryEvent, CbSource, CbVersion, Chatbot, SnArticle, SnCategory, now
@@ -239,7 +239,8 @@ def import_document(db: Session, bot: Chatbot, data: bytes, actor: str, replace:
     rows: list[CbEntry] = []
     loose = []
     for i, (p, (a, how)) in enumerate(zip(parsed, matches)):
-        e = CbEntry(chatbot_id=bot.id, status="live", title=p["title"], content=p["content"], doc_content=p["content"], position=p["position"])
+        e = CbEntry(chatbot_id=bot.id, status="live", title=p["title"], content=p["content"], doc_content=p["content"], doc_opener=p.get("opener"),
+                    position=p["position"])
         if a is not None:
             e.sn_article_id, e.match = a.id, how
             e.synced_title, e.synced_content = article_text(a)           # in step as of now: only later changes flow
@@ -473,21 +474,21 @@ def sync_document(db: Session, bot: Chatbot, data: bytes, actor: str = "Chatbot 
     parsed = parse(data)
     rows = list(db.scalars(select(CbEntry).where(CbEntry.chatbot_id == bot.id, CbEntry.doc_content.is_not(None),
                                                  CbEntry.status.in_(("live", "removed"))).order_by(CbEntry.id)))
-    by: dict[str, CbEntry] = {}
-    for e in rows:
-        k = norm(e.title)
-        if k not in by or (by[k].status != "live" and e.status == "live"):
-            by[k] = e
+    by: dict[str, list[CbEntry]] = {}                          # a title can appear more than once in the document: keep them in order
+    for e in sorted(rows, key=lambda e: (e.status != "live", e.position, e.id)):
+        by.setdefault(norm(e.title), []).append(e)
     stats = {"updated": 0, "added": 0, "removed": 0, "restored": 0}
     seen: set[int] = set()
     fresh: list[dict] = []
     for p in parsed:
-        e = by.get(norm(p["title"]))
-        if e is None or e.id in seen:
+        same = by.get(norm(p["title"])) or []
+        e = next((x for x in same if x.doc_content == p["content"]), None) or (same[0] if same else None)
+        if e is None:
             fresh.append(p)
             continue
+        same.remove(e)
         seen.add(e.id)
-        e.position = p["position"]
+        e.position, e.doc_opener = p["position"], p.get("opener")
         if e.status == "removed":                              # back in the document
             e.status, e.content, e.doc_content, e.revision = "live", p["content"], p["content"], e.revision + 1
             log(db, e, "doc_restored", actor)
@@ -509,7 +510,7 @@ def sync_document(db: Session, bot: Chatbot, data: bytes, actor: str = "Chatbot 
             fresh.remove(p)
             seen.add(twin.id)
             old = twin.content
-            twin.title, twin.position = p["title"], p["position"]
+            twin.title, twin.position, twin.doc_opener = p["title"], p["position"], p.get("opener")
             twin.content = p["content"] if twin.content == twin.doc_content else merge_delta(twin.content or "", twin.doc_content, p["content"])[0]
             twin.doc_content, twin.revision = p["content"], twin.revision + 1
             log(db, twin, "doc_update", actor, old_content=old)
@@ -525,7 +526,8 @@ def sync_document(db: Session, bot: Chatbot, data: bytes, actor: str = "Chatbot 
                                                            SnArticle.content.is_not(None)).order_by(SnArticle.id)))
         new_rows, loose = [], []
         for i, (p, (a, how)) in enumerate(zip(fresh, match_articles(fresh, articles))):
-            e = CbEntry(chatbot_id=bot.id, status="live", title=p["title"], content=p["content"], doc_content=p["content"], position=p["position"])
+            e = CbEntry(chatbot_id=bot.id, status="live", title=p["title"], content=p["content"], doc_content=p["content"], doc_opener=p.get("opener"),
+                        position=p["position"])
             if a is not None:
                 e.sn_article_id, e.match = a.id, how
                 e.synced_title, e.synced_content = article_text(a)
@@ -580,6 +582,9 @@ def check_document(db: Session, bot: Chatbot, actor: str = "Chatbot document", f
         data = r.content
         if data[:2] != b"PK":
             raise CbError("The link did not return a Word document.")
+        cd = r.headers.get("Content-Disposition", "")
+        name = cd.split("filename*=")[-1].split("''")[-1] if "filename*=" in cd else cd.split("filename=")[-1] if "filename=" in cd else ""
+        src.filename = name.strip().strip("\"'") or src.filename or "document.docx"
     except Exception as e:  # noqa: BLE001 - shown on the page, tried again at the next check
         src.error = str(e)[:300]
         db.commit()
@@ -602,7 +607,32 @@ def check_document(db: Session, bot: Chatbot, actor: str = "Chatbot document", f
 def source_state(db: Session, bot: Chatbot) -> dict:
     src = db.get(CbSource, bot.id)
     return {"configured": bool(kb_doc_url(bot.key)), "watch_minutes": KB_DOC_WATCH_MINUTES, "checked_at": src.checked_at if src else None,
-            "changed_at": src.changed_at if src else None, "error": src.error if src else None, "feed_on": bool(src and src.feed_on)}
+            "changed_at": src.changed_at if src else None, "error": src.error if src else None, "feed_on": bool(src and src.feed_on),
+            "feed_ready": bool(CHATBOT_FEED_TOKEN)}
+
+
+def set_feed(db: Session, bot: Chatbot, on: bool, actor: str) -> dict:
+    """The internal switch: on, the live chatbot answers from the latest published chatbot KB version; off, from its own
+    Word document as before."""
+    if on and not CHATBOT_FEED_TOKEN:
+        raise CbError("The feed is not set up on this server yet (CHATBOT_FEED_TOKEN).")
+    if on and latest(db, bot) is None:
+        raise CbError("Publish a chatbot KB version first.")
+    src = db.get(CbSource, bot.id) or CbSource(chatbot_id=bot.id)
+    db.add(src)
+    if bool(src.feed_on) != on:
+        src.feed_on = on
+        record(db, bot.id, "feed", actor, "Switched the live chatbot to the KB Curation chatbot KB" if on else
+               "Switched the live chatbot back to its own Word document", on=on)
+    db.commit()
+    return source_state(db, bot)
+
+
+def chatbot_document(v: CbVersion) -> bytes:
+    """A published version as the Word document the chatbot reads: the same shape as its own document, written so
+    the chatbot's reader produces the same text and the same pieces from it (checked against the live documents)."""
+    from .cb_docx import build
+    return build(sorted(v.items, key=lambda i: (i.get("position", 0), i["entry_id"])), bullets_as_steps=True)
 
 
 def _watch() -> None:
@@ -634,6 +664,7 @@ def live_items(db: Session, bot: Chatbot) -> list[dict]:
     key = lambda e: (cats[e.category_id].position if e.category_id in cats else 10**6, e.position, e.id)
     return [{"entry_id": e.id, "revision": e.revision, "title": e.title, "content": e.content,
              "category": cats[e.category_id].name if e.category_id in cats else UNFILED, "article_id": e.sn_article_id,
+             "opener": e.doc_opener, "position": e.position,
              "source_url": None, "labels": [], "secondary": []} for e in sorted(rows, key=key)]
 
 

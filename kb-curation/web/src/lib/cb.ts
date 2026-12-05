@@ -23,7 +23,7 @@ export type CbOverview = {
   entries: number; follows_article: number; waiting: number; categories: number; is_admin: boolean; unpublished: number;
   imported: { at: string; by: string; entries?: number; matched?: number } | null;
   published: { number: number; created_at: string; created_by: string } | null;
-  source: { configured: boolean; watch_minutes: number; checked_at: string | null; changed_at: string | null; error: string | null; feed_on: boolean };
+  source: { configured: boolean; watch_minutes: number; checked_at: string | null; changed_at: string | null; error: string | null; feed_on: boolean; feed_ready: boolean };
 };
 export type CbDocEntry = { id: number; title: string; content: string; kind: CbKind | null; revision: number; article: CbArticle | null; updated_at: string };
 export type CbDocument = { entries: number; categories: { id: number | null; name: string; links: number; entries: CbDocEntry[] }[] };

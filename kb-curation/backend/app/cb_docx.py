@@ -30,20 +30,42 @@ def _blocks(doc):
             yield Table(child, doc)
 
 
+SKIP = {qn("w:pPr"), qn("w:del"), qn("w:moveFrom")}        # formatting, and text a tracked change removed
+
+
 def _text(p: Paragraph) -> str:
-    """Paragraph text with hyperlinks written as [text](url)."""
-    out = []
-    for el in p._p.iterchildren():
-        if el.tag == qn("w:r"):
-            out.append("".join(t.text or "" for t in el.iter(qn("w:t"))) + ("\n" if el.find(qn("w:br")) is not None else ""))
-        elif el.tag == qn("w:hyperlink"):
-            label = "".join(t.text or "" for t in el.iter(qn("w:t")))
-            rid = el.get(qn("r:id"))
-            url = p.part.rels[rid].target_ref if rid and rid in p.part.rels else ""
-            if url.startswith(("http://", "https://")) and label.strip() and label.strip() != url:
-                out.append(f"[{label.strip()}]({url})")
+    """Paragraph text with hyperlinks written as [text](url). Text inside any wrapper (tracked insertions, smart
+    tags, content controls, fields) is kept: nothing the reader of the document sees may be dropped."""
+    out: list[str] = []
+
+    def walk(node) -> None:
+        for el in node.iterchildren():
+            if el.tag in SKIP:
+                continue
+            if el.tag == qn("w:r"):
+                for x in el.iterchildren():
+                    if x.tag == qn("w:t"):
+                        out.append(x.text or "")
+                    elif x.tag == qn("w:noBreakHyphen"):   # the hyphen in "K‑12" when typed as a non-breaking one
+                        out.append("-")
+                    elif x.tag == qn("w:tab"):
+                        out.append("\t")
+                    elif x.tag in (qn("w:br"), qn("w:cr")):
+                        out.append("\n")
+            elif el.tag == qn("w:hyperlink"):
+                label = "".join(t.text or "" for t in el.iter(qn("w:t")))
+                rid = el.get(qn("r:id"))
+                url = p.part.rels[rid].target_ref if rid and rid in p.part.rels else ""
+                core = label.strip()
+                if url.startswith(("http://", "https://")) and core and core != url and "\n" not in core and ")" not in url and " " not in url:
+                    lead, tail = label[:len(label) - len(label.lstrip())], label[len(label.rstrip()):]
+                    out.append(f"{lead}[{core}]({url}){tail}")
+                else:
+                    out.append(label or url)
             else:
-                out.append(label or url)
+                walk(el)
+
+    walk(p._p)
     return "".join(out).strip()
 
 
@@ -71,22 +93,34 @@ def _list_kind(p: Paragraph, doc) -> str | None:
         return "number"
 
 
+BREAK = " // "                                            # a new line inside a table cell (a table row is one line of text)
+
+
+NBSP = "\u00a0"
+NOT_A_ROW = "\u200b"                                      # (zero-width) starts a line of ordinary text that contains " | "
+
+
+def _plain(line: str) -> str:
+    """A line of ordinary text that happens to start like a list item or heading ("1. …" typed by hand, "- …") gets a
+    non-breaking space after the marker, so it stays ordinary text and is not taken for a real list item."""
+    m = re.match(r"^(\d+\.|-|#{2,3}) (.*)$", line, re.S)
+    return f"{m.group(1)}{NBSP}{m.group(2)}" if m else line
+
+
 def _table_lines(t: Table) -> list[str]:
     rows = []
     for row in t.rows:
-        seen, cells = set(), []
-        for c in row.cells:                               # merged cells repeat: keep each once
-            if id(c._tc) in seen:
-                continue
-            seen.add(id(c._tc))
-            cells.append(" / ".join(x for x in (_text(p).replace("\n", " ") for p in c.paragraphs) if x).replace(" | ", " / "))
-        if any(cells):
-            rows.append(cells)
-    if not rows:
+        cells = []
+        for c in row.cells:                               # a merged cell repeats once per column it covers, so rows stay the same width
+            parts = [re.sub(r"[ \t]+", " ", x).strip() for p in c.paragraphs for x in _text(p).split("\n")]
+            cells.append(BREAK.join(x for x in parts if x).replace(" | ", " / "))
+        rows.append(cells)                                # empty rows too: the chatbot's reader counts them when it looks for the header row
+    while rows and not any(rows[-1]):
+        rows.pop()
+    if not any(any(r) for r in rows):
         return []
-    if max(len(r) for r in rows) == 1:
-        return [r[0] for r in rows if r[0]]
-    return [" | ".join(c or "—" for c in r) for r in rows]
+    width = max(2, max(len(r) for r in rows))             # a one-column table gets an empty second column, so it is still written as a table
+    return [" | ".join((r[c] if c < len(r) and r[c] else "—") for c in range(width)) for r in rows]
 
 
 def clean_title(raw: str) -> str:
@@ -95,7 +129,8 @@ def clean_title(raw: str) -> str:
 
 
 def parse(data: bytes) -> list[dict]:
-    """[{title, content, position}] for every entry in the document, in document order."""
+    """[{title, content, position, opener}] for every entry in the document, in document order. opener is the entry's
+    first line exactly as written, so a document rebuilt from the entries reads the same."""
     try:
         doc = Document(BytesIO(data))
     except Exception as e:  # noqa: BLE001 - any failure here means "not a readable .docx"
@@ -107,7 +142,10 @@ def parse(data: bytes) -> list[dict]:
         if isinstance(b, Table):
             step = 0
             if lines is not None:
-                lines.extend(_table_lines(b))
+                rows = _table_lines(b)
+                if rows and lines and " | " in lines[-1] and not lines[-1].startswith(NOT_A_ROW):
+                    lines.append("")                          # an empty line keeps two tables in a row apart
+                lines.extend(rows)
             continue
         text = _text(b)
         if not text:
@@ -115,7 +153,7 @@ def parse(data: bytes) -> list[dict]:
         m = OPENER.match(text)
         if m and (_bold(b) or m.group(2) is not None):
             lines = []
-            entries.append({"title": clean_title(m.group(1)), "lines": lines})
+            entries.append({"title": clean_title(m.group(1)), "lines": lines, "opener": re.sub(r"\s+", " ", text.split("\n")[0]).strip()})
             if (m.group(2) or "").strip():
                 lines.extend(x.strip() for x in m.group(2).split("\n") if x.strip())
             step = 0
@@ -123,18 +161,113 @@ def parse(data: bytes) -> list[dict]:
         if lines is None:
             continue                                      # text before the first entry (a cover note, say)
         kind = _list_kind(b, doc)
-        text = re.sub(r"\s*\n\s*", " ", text)
+        first, *more = [x.strip() for x in text.split("\n") if x.strip()]   # a line break inside a paragraph: the rest follows, indented
         if kind == "number":
             step += 1
-            lines.append(f"{step}. {text}")
+            lines.append(f"{step}. {first}")
+            lines.extend("  " + x for x in more)             # indented: still part of this list item
         elif kind == "bullet":
             step = 0
-            lines.append(f"- {text}")
+            lines.append(f"- {first}")
+            lines.extend("  " + x for x in more)
         else:
             step = 0
-            lines.append(f"## {text}" if _bold(b) and len(text) <= HEADING_MAX else text)
-    out = [{"title": e["title"] or "Untitled", "content": "\n".join(e["lines"]).strip(), "position": i}
+            lines.append(f"## {first}" if _bold(b) and not more and len(first) <= HEADING_MAX else _plain(first))
+            lines.extend("  " + x for x in more)             # indented: the same paragraph, after a line break
+        n = 1 + len(more)                                     # text with " | " in it is not a table row
+        lines[-n:] = [(NOT_A_ROW + x if " | " in x else x) for x in lines[-n:]]
+    out = [{"title": e["title"] or "Untitled", "content": "\n".join(e["lines"]).strip(), "position": i, "opener": e["opener"]}
            for i, e in enumerate(entries) if e["lines"] or e["title"]]
     if not out:
         raise DocError('No entries found. Each entry must start with a line like "If asked questions about <topic>, answer with".')
     return out
+
+
+# ── the other way: a Word document the chatbot can read, built from entries ───────────────────────────────────────
+
+LINK = re.compile(r"\[((?:[^\[\]]|\[[^\[\]]*\])+)\]\((https?://[^)\s]+)\)")   # the label may hold one pair of brackets, as in [[1]](url)
+STEP = re.compile(r"^(\d+)\. (.*)$")
+
+
+def _add_text(par, text: str, bold: bool = False) -> None:
+    """Write a line into a paragraph, turning [label](url) back into real hyperlinks (the chatbot reads the link
+    target from the hyperlink, not from the text)."""
+    from docx.opc.constants import RELATIONSHIP_TYPE as RT
+    from docx.oxml import OxmlElement
+
+    pos = 0
+    for m in LINK.finditer(text):
+        if m.start() > pos:
+            par.add_run(text[pos:m.start()]).bold = bold or None
+        rid = par.part.relate_to(m.group(2), RT.HYPERLINK, is_external=True)
+        link = OxmlElement("w:hyperlink")
+        link.set(qn("r:id"), rid)
+        run = OxmlElement("w:r")
+        t = OxmlElement("w:t")
+        t.text = m.group(1)
+        t.set(qn("xml:space"), "preserve")
+        run.append(t)
+        link.append(run)
+        par._p.append(link)
+        pos = m.end()
+    if pos < len(text):
+        par.add_run(text[pos:]).bold = bold or None
+
+
+def build(items: list[dict], bullets_as_steps: bool = False) -> bytes:
+    """A Word document shaped like the chatbot's own: each entry opens with its "If asked questions about …" line, then
+    its text as bold headings, list paragraphs, tables and hyperlinks. items: [{title, content, opener?}].
+    bullets_as_steps reproduces how the chatbot has read the original document (its bullets carry Word numbering, which
+    the chatbot's reader labels "Step N:"); off, bullets stay bullets."""
+    doc = Document()
+    for it in items:
+        opener = (it.get("opener") or f"If asked questions about {it['title']}, answer with").strip()
+        _add_text(doc.add_paragraph(), opener, bold=True)
+        lines = (it.get("content") or "").split("\n")
+        i = 0
+        last = None                                           # the list paragraph a following indented line belongs to
+        while i < len(lines):
+            raw, ln = lines[i], lines[i].strip()
+            if not ln:
+                i += 1
+                continue
+            text_line = ln.startswith(NOT_A_ROW) or raw.startswith("  " + NOT_A_ROW)
+            ln = ln.replace(NOT_A_ROW, "")
+            if raw.startswith("  ") and last is not None and (text_line or " | " not in ln):
+                last.add_run().add_break()
+                _add_text(last, ln)
+                i += 1
+                continue
+            if " | " in ln and not text_line:                 # a run of table rows
+                rows = []
+                while i < len(lines) and " | " in lines[i] and NOT_A_ROW not in lines[i]:
+                    rows.append([c.strip() for c in lines[i].split(" | ")])
+                    i += 1
+                width = max(len(r) for r in rows)
+                table = doc.add_table(rows=len(rows), cols=width)
+                for r, row in enumerate(rows):
+                    for c in range(width):
+                        cell = table.cell(r, c)
+                        parts = (row[c] if c < len(row) and row[c] != "—" else "").split(BREAK)
+                        _add_text(cell.paragraphs[0], parts[0])
+                        for extra in parts[1:]:
+                            _add_text(cell.add_paragraph(), extra)
+                last = None
+                continue
+            i += 1
+            step = STEP.match(ln)
+            last = None
+            if ln.startswith(("## ", "### ")):
+                _add_text(doc.add_paragraph(), ln.split(" ", 1)[1], bold=True)
+            elif ln.startswith("- "):
+                last = doc.add_paragraph(style="List Number" if bullets_as_steps else "List Bullet")
+                _add_text(last, ln[2:])
+            elif step:
+                last = doc.add_paragraph(style="List Number")
+                _add_text(last, step.group(2))
+            else:
+                last = doc.add_paragraph()
+                _add_text(last, ln)
+    buf = BytesIO()
+    doc.save(buf)
+    return buf.getvalue()

@@ -616,14 +616,58 @@ def _full_kb_chunks(agent_name: str) -> list[dict]:
     return chunks
 
 
+# ── KB Curation switch ───────────────────────────────────────────────────────────
+# When KB Curation's "Chatbot uses KB Curation" switch is on for an agent, its knowledge base
+# comes from the latest chatbot KB version published there, as a Word document in the same shape
+# as the SharePoint one, so the rest of the pipeline (extraction, chunking, retrieval) is unchanged.
+# Switch off, or KB_CURATION_URL / KB_CURATION_FEED_TOKEN unset: the SharePoint document, as before.
+KB_CURATION_URL = os.getenv("KB_CURATION_URL", "").strip().rstrip("/")
+KB_CURATION_FEED_TOKEN = os.getenv("KB_CURATION_FEED_TOKEN", "").strip()
+KB_CURATION_VERIFY_TLS = os.getenv("KB_CURATION_VERIFY_TLS", "true").strip().lower() not in {"0", "false", "no"}
+_KBC = "kbc:"   # prefix of a stored hash that came from KB Curation, so changing source always re-ingests
+
+
+def _kb_curation_feed(agent_id: str) -> tuple[bool | None, bytes, str]:
+    """(on, document bytes, file name). on is None when KB Curation could not be asked: the caller then keeps
+    whatever is indexed now instead of flipping source on a network blip."""
+    if not (KB_CURATION_URL and KB_CURATION_FEED_TOKEN):
+        return False, b"", ""
+    import requests
+    headers = {"X-Feed-Token": KB_CURATION_FEED_TOKEN}
+    try:
+        st = requests.get(f"{KB_CURATION_URL}/api/chatbot-feed/{agent_id}", headers=headers, timeout=30, verify=KB_CURATION_VERIFY_TLS)
+        if st.status_code == 404:
+            return False, b"", ""          # KB Curation has no chatbot by this name
+        st.raise_for_status()
+        info = st.json()
+        if not info.get("enabled"):
+            return False, b"", ""
+        doc = requests.get(f"{KB_CURATION_URL}/api/chatbot-feed/{agent_id}/document", headers=headers, timeout=120, verify=KB_CURATION_VERIFY_TLS)
+        doc.raise_for_status()
+        if doc.content[:2] != b"PK":
+            raise ValueError("KB Curation did not return a Word document")
+        logger.info(f"KB watcher [{agent_id}]: KB Curation switch is on (version {info.get('version')}, {info.get('entries')} entries)")
+        return True, doc.content, info.get("filename") or "document.docx"
+    except Exception as e:
+        logger.error(f"KB watcher [{agent_id}]: KB Curation could not be reached ({e}); keeping the current index")
+        return None, b"", ""
+
+
 async def _check_agent(agent_id: str, cfg: dict) -> None:
     url = cfg.get("kb_url", "")
-    if not url:
+    on, fed, fed_name = _kb_curation_feed(agent_id)
+    if on is None:
+        return
+    if not on and not url:
         return
     try:
         logger.info(f"KB watcher [{agent_id}]: checking...")
-        data, filename = download_sharepoint(url)
-        current_hash = hashlib.md5(data).hexdigest()
+        if on:
+            data, filename = fed, fed_name
+            current_hash = _KBC + hashlib.md5(data).hexdigest()
+        else:
+            data, filename = download_sharepoint(url)
+            current_hash = hashlib.md5(data).hexdigest()
         if _kb_hashes.get(agent_id) == current_hash:
             logger.info(f"KB watcher [{agent_id}]: no change.")
             return

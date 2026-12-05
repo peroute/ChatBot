@@ -89,6 +89,8 @@ async def lifespan(_: FastAPI):
         con.exec_driver_sql("ALTER TABLE sn_articles ALTER COLUMN status TYPE VARCHAR(20)")
         con.exec_driver_sql("ALTER TABLE sn_articles ADD COLUMN IF NOT EXISTS p_stage VARCHAR(10)")
         con.exec_driver_sql("ALTER TABLE sn_articles ADD COLUMN IF NOT EXISTS app_changed BOOLEAN DEFAULT false")
+        con.exec_driver_sql("ALTER TABLE cb_entries ADD COLUMN IF NOT EXISTS doc_opener TEXT")
+        con.exec_driver_sql("ALTER TABLE cb_sources ADD COLUMN IF NOT EXISTS filename TEXT")
         add_user_columns(con)
     seed()
     # Previous architecture, hidden for now: the website crawler and its schedule (it can call OpenAI on every run).
@@ -114,6 +116,7 @@ DUMMY_HASH = hash_password(secrets.token_hex(8))
 api = APIRouter(dependencies=[Depends(current_user)])
 app.include_router(sn_api.router)   # ServiceNow: locked the same way inside sn_api
 app.include_router(sn_api.public)   # ServiceNow: image files and the token-guarded import
+app.include_router(cb_api.feed)     # the live chatbot reads the published chatbot KB here, with its own token
 app.include_router(cb_api.router)   # Chatbot KB: the chatbot's own knowledge base, fed by published articles
 
 

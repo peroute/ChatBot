@@ -413,6 +413,7 @@ class CbEntry(Base):
     title: Mapped[str | None] = mapped_column(Text)
     content: Mapped[str | None] = mapped_column(Text)
     doc_content: Mapped[str | None] = mapped_column(Text)            # the text as it was in the chatbot document, for reference
+    doc_opener: Mapped[str | None] = mapped_column(Text)             # its opening line there, word for word ("If asked questions about …")
     synced_title: Mapped[str | None] = mapped_column(Text)           # the article's published text this entry last caught up with
     synced_content: Mapped[str | None] = mapped_column(Text)
     p_kind: Mapped[str | None] = mapped_column(String(10))           # update | new | remove
@@ -464,3 +465,4 @@ class CbSource(Base):
     changed_at: Mapped[datetime | None] = mapped_column(TS)          # when a check last found a different document
     error: Mapped[str | None] = mapped_column(Text)
     feed_on: Mapped[bool] = mapped_column(Boolean, default=False)    # the live chatbot answers from the published chatbot KB (see cb_api feed)
+    filename: Mapped[str | None] = mapped_column(Text)               # the document's file name, reused so the chatbot's index keeps the same source name

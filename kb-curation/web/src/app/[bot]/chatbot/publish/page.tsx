@@ -23,6 +23,20 @@ export default function ChatbotPublishPage() {
   const [limit, setLimit] = useState(40);
   const d = draft.data;
   const admin = !!o.data?.is_admin;
+  const src = o.data?.source;
+  const [switching, setSwitching] = useState(false);
+  const toggle = async () => {
+    if (!src) return;
+    const on = !src.feed_on;
+    if (!window.confirm(on ? "Turn this on? The live chatbot will answer from the latest published version of this knowledge base instead of its Word document."
+      : "Turn this off? The live chatbot goes back to answering from its own Word document.")) return;
+    setSwitching(true);
+    try {
+      await api(`/api/chatbots/${bot}/chatbot/feed`, { method: "PUT", body: { on } });
+      toast(on ? "On. The chatbot picks it up at its next check." : "Off. The chatbot goes back to its Word document at its next check.");
+      o.reload();
+    } catch (e) { toast((e as Error).message, true); } finally { setSwitching(false); }
+  };
 
   const publish = async () => {
     setBusy(true);
@@ -40,10 +54,26 @@ export default function ChatbotPublishPage() {
   return (
     <Page>
       <PageHeader title="Publish the chatbot KB" description="Saves the approved chatbot knowledge base as a numbered version." />
-      <div className="mb-5 flex gap-2.5 rounded-xl border border-blue-200 bg-blue-50 px-4 py-3 text-[13px] text-blue-900">
-        <Info className="mt-0.5 size-4 shrink-0" />
-        <p>Published versions are kept here in KB Curation. <b>The live chatbot is not connected yet</b>, so publishing does not change what students see. You can download any version.</p>
-      </div>
+      {src && (
+        <div className={cn("mb-5 flex flex-wrap items-center gap-x-4 gap-y-2 rounded-xl border px-4 py-3 text-[13px]", src.feed_on ? "border-emerald-300 bg-emerald-50 text-emerald-950" : "border-blue-200 bg-blue-50 text-blue-900")}>
+          <Info className="size-4 shrink-0" />
+          <p className="min-w-0 flex-1">
+            <b>{src.feed_on ? "The live chatbot answers from this knowledge base." : "The live chatbot answers from its own Word document."}</b>{" "}
+            {src.feed_on ? "Each version you publish here reaches it at its next check (within about 30 minutes)."
+              : src.feed_ready ? "Publishing here does not change what students see until the switch is turned on." : "The connection to the live chatbot is not set up on this server yet, so publishing here does not change what students see."}
+          </p>
+          {admin && src.feed_ready && (
+            <label className="flex shrink-0 cursor-pointer items-center gap-2 font-medium">
+              <span>Chatbot uses KB Curation</span>
+              <button type="button" role="switch" aria-checked={src.feed_on} disabled={switching} onClick={toggle}
+                className={cn("relative h-6 w-11 rounded-full transition-colors disabled:opacity-50", src.feed_on ? "bg-emerald-600" : "bg-neutral-300")}>
+                <span className={cn("absolute top-0.5 size-5 rounded-full bg-white shadow transition-all", src.feed_on ? "left-[22px]" : "left-0.5")} />
+              </button>
+              <span className="w-6">{src.feed_on ? "On" : "Off"}</span>
+            </label>
+          )}
+        </div>
+      )}
       {draft.error && <ErrorNote>{draft.error}</ErrorNote>}
       {!d ? (!draft.error && <Loading />) : (
         <div className="grid grid-cols-[minmax(0,1fr)_320px] items-start gap-6">
@@ -51,7 +81,8 @@ export default function ChatbotPublishPage() {
             {d.changes.length === 0 ? (
               <Card>
                 <Empty icon={<CheckCircle2 className="size-5" />} title={d.base_version ? `Everything approved is in version ${d.base_version}` : "Nothing to publish yet"}
-                  action={d.waiting_review > 0 && <Link href={`/${bot}/chatbot/review`}><Button variant="primary">Open Chatbot review ({d.waiting_review})</Button></Link>}>
+                  action={d.waiting_review > 0 ? <Link href={`/${bot}/chatbot/review`}><Button variant="primary">Open Chatbot review ({d.waiting_review})</Button></Link>
+                    : d.total > 0 ? <Link href={`/${bot}/chatbot/all`}><Button>See what the chatbot KB holds</Button></Link> : undefined}>
                   {d.total === 0 ? "Load the chatbot's document first." : "Approve changes in Chatbot review, then come back to publish a new version."}
                 </Empty>
               </Card>
@@ -77,9 +108,11 @@ export default function ChatbotPublishPage() {
                       <p className="text-xs text-muted">{dateTime(v.created_at)} · {v.created_by} · {v.stats.total ?? 0} entries</p>
                     </div>
                     <div className="flex shrink-0 gap-1.5 text-xs">
-                      {(["docx", "md", "json"] as const).map((f) => (
+                      {(["chatbot", "docx", "md", "json"] as const).map((f) => (
                         <a key={f} href={`${API}/api/chatbots/${bot}/chatbot/export?format=${f}&version=${v.number}`} target="_blank" rel="noreferrer"
-                          className="inline-flex items-center gap-1 rounded-lg border border-line px-2 py-1 font-medium hover:bg-subtle"><Download className="size-3" />{f === "docx" ? "Word" : f === "md" ? "Markdown" : "JSON"}</a>
+                          title={f === "chatbot" ? "The exact Word file the live chatbot is given" : undefined}
+                          className={cn("inline-flex items-center gap-1 rounded-lg border px-2 py-1 font-medium hover:bg-subtle", f === "chatbot" ? "border-emerald-300 text-emerald-800" : "border-line")}>
+                          <Download className="size-3" />{f === "chatbot" ? "As the chatbot reads it" : f === "docx" ? "Word" : f === "md" ? "Markdown" : "JSON"}</a>
                       ))}
                     </div>
                   </div>

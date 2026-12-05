@@ -2,20 +2,23 @@
 from __future__ import annotations
 
 import re
+import secrets
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response
 from pydantic import BaseModel
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from . import chatbot_kb as cb, docgen
 from .cb_docx import DocError
+from .config import CHATBOT_FEED_TOKEN
 from .db import get_db
 from .diffing import word_diff
-from .models import Activity, CbCategory, CbEntry, CbEntryEvent, CbVersion, Chatbot, SnArticle, SnCategory, User
+from .models import Activity, CbCategory, CbEntry, CbEntryEvent, CbSource, CbVersion, Chatbot, SnArticle, SnCategory, User
 from .users import actor, allowed_cats, current_user
 
 router = APIRouter(dependencies=[Depends(current_user)])
+feed = APIRouter()   # for the live chatbot, not for people: guarded by CHATBOT_FEED_TOKEN instead of a sign-in
 MAX_DOC = 25 * 1024 * 1024
 
 
@@ -405,6 +408,52 @@ def export(format: str = "json", version: int | None = None, bot: Chatbot = Depe
         return Response(docgen.build_docx(f"{bot.name} Chatbot", v.number, when.strftime("%B %d, %Y"), v.items),
                         media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
                         headers={"Content-Disposition": f'attachment; filename="{name}.docx"'})
+    if format == "chatbot":                                # exactly the file the live chatbot is given
+        return Response(cb.chatbot_document(v), media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                        headers={"Content-Disposition": f'attachment; filename="{name}-as-the-chatbot-reads-it.docx"'})
     if format == "json":
         return docgen.build_json(f"{bot.key}-chatbot", f"{bot.name} Chatbot", v.number, when.isoformat(), v.items)
-    raise HTTPException(400, "format must be json, md or docx")
+    raise HTTPException(400, "format must be json, md, docx or chatbot")
+
+
+class FeedIn(BaseModel):
+    on: bool
+
+
+@router.put("/api/chatbots/{key}/chatbot/feed")
+def switch_feed(b: FeedIn, bot: Chatbot = Depends(admin_bot), who: str = Depends(actor), db: Session = Depends(get_db)):
+    return guard(cb.set_feed, db, bot, b.on, who)
+
+
+# ── the feed the live chatbot reads ───────────────────────────────────────────
+
+def feed_auth(x_feed_token: str | None = Header(default=None)) -> None:
+    if not CHATBOT_FEED_TOKEN:
+        raise HTTPException(403, "The feed is turned off on this server.")
+    if not x_feed_token or not secrets.compare_digest(x_feed_token, CHATBOT_FEED_TOKEN):
+        raise HTTPException(403, "Wrong feed token.")
+
+
+def _feed_state(db: Session, key: str) -> tuple[Chatbot, CbVersion | None, CbSource | None]:
+    bot = db.scalar(select(Chatbot).where(Chatbot.key == key))
+    if not bot:
+        raise HTTPException(404, "Chatbot not found")
+    return bot, cb.latest(db, bot), db.get(CbSource, bot.id)
+
+
+@feed.get("/api/chatbot-feed/{key}", dependencies=[Depends(feed_auth)])
+def feed_status(key: str, db: Session = Depends(get_db)):
+    """What the chatbot asks before each check: is the switch on, and which version is current."""
+    bot, v, src = _feed_state(db, key)
+    on = bool(src and src.feed_on and v)
+    return {"enabled": on, "version": v.number if v else None, "published_at": v.created_at if v else None,
+            "entries": len(v.items) if v else 0, "filename": (src.filename if src else None) or "document.docx"}
+
+
+@feed.get("/api/chatbot-feed/{key}/document", dependencies=[Depends(feed_auth)])
+def feed_document(key: str, db: Session = Depends(get_db)):
+    bot, v, src = _feed_state(db, key)
+    if not (src and src.feed_on and v):
+        raise HTTPException(409, "The switch is off for this chatbot.")
+    return Response(cb.chatbot_document(v), media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                    headers={"X-KB-Version": str(v.number)})
