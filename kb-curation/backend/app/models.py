@@ -292,6 +292,7 @@ class SnArticle(Base):
     title: Mapped[str | None] = mapped_column(Text)                  # approved
     content: Mapped[str | None] = mapped_column(Text)
     labels: Mapped[list] = mapped_column(JSONB, default=list)
+    keywords: Mapped[list] = mapped_column(JSONB, default=list)     # ServiceNow's keywords ("meta") for the article, as imported
     p_title: Mapped[str | None] = mapped_column(Text)                # proposal waiting for review
     p_content: Mapped[str | None] = mapped_column(Text)
     p_category_id: Mapped[int | None] = mapped_column(Integer)

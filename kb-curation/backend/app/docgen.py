@@ -172,7 +172,7 @@ def build_json(bot_key: str, bot_name: str, version: int, published: str, items:
         "chatbot": bot_key, "name": bot_name, "version": version, "published_at": published,
         "entries": [{
             "id": f"{bot_key}-{it['entry_id']}", "title": it["title"], "category": it["category"],
-            "also_in": it.get("secondary", []), "labels": it.get("labels", []), "source_url": it.get("source_url"),
+            "also_in": it.get("secondary", []), "labels": it.get("labels", []), "keywords": it.get("keywords", []), "source_url": it.get("source_url"),
             "content": _md_body(it["content"]),
             "text": f"{it['category']} › {it['title']}\n\n{_md_body(it['content'])}",
         } for it in items],

@@ -91,6 +91,7 @@ async def lifespan(_: FastAPI):
         con.exec_driver_sql("ALTER TABLE sn_articles ADD COLUMN IF NOT EXISTS app_changed BOOLEAN DEFAULT false")
         con.exec_driver_sql("ALTER TABLE cb_entries ADD COLUMN IF NOT EXISTS doc_opener TEXT")
         con.exec_driver_sql("ALTER TABLE cb_sources ADD COLUMN IF NOT EXISTS filename TEXT")
+        con.exec_driver_sql("ALTER TABLE sn_articles ADD COLUMN IF NOT EXISTS keywords JSONB DEFAULT '[]'")
         add_user_columns(con)
     seed()
     # Previous architecture, hidden for now: the website crawler and its schedule (it can call OpenAI on every run).

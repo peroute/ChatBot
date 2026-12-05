@@ -89,3 +89,17 @@ def test_merge_keeps_chatbot_entries_linked(env) -> None:
     _imp(s, bot, sn, [rec("KB1", "published", body="A", sys_id="1" * 32, updated=T2)])
     s.refresh(e)
     assert s.query(SnArticle).count() == 1 and e.sn_article_id == s.scalar(select(SnArticle.id))
+
+
+def test_keywords_follow_servicenow_even_when_nothing_else_changed(env) -> None:
+    from app.models import SnArticle
+
+    s, bot, sn = env
+    _imp(s, bot, sn, [rec("KB1", "published", body="Text")])
+    a = s.scalar(select(SnArticle))
+    assert a.keywords == []
+    before = a.revision
+    _imp(s, bot, sn, [{**rec("KB1", "published", body="Text"), "keywords": ["Canvas", "Gradebook"]}])   # same date, keywords only
+    s.refresh(a)
+    assert a.keywords == ["Canvas", "Gradebook"] and a.revision == before and a.content is not None
+    assert sn.release_items(s, bot)[0]["keywords"] == ["Canvas", "Gradebook"]

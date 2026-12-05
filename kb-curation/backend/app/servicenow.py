@@ -259,6 +259,8 @@ def import_kb(db: Session, bot: Chatbot, kb: dict, actor: str) -> dict:
         status = sn_state(main.get("state"))
         title, text, cat_id = said(main)
         updated = max(r.get("updated") or "" for r in (main, pending) if r) or None
+        if a is not None and "keywords" in main and (a.keywords or []) != main["keywords"]:
+            a.keywords = main["keywords"]                     # keywords follow ServiceNow even when nothing else changed
         if a is not None and a.sn_updated == updated:         # ServiceNow has not changed it since the last import
             stats["articles_kept"] += int(a.app_changed)
             continue
@@ -292,6 +294,7 @@ def import_kb(db: Session, bot: Chatbot, kb: dict, actor: str) -> dict:
         a.sn_state, a.sn_template, a.valid_to, a.sn_updated = main.get("state"), main.get("template"), main.get("valid_to"), updated
         a.source_html = "\n".join(p[1] for p in main.get("parts") or [] if p[1]) or main.get("text") or ""
         a.sn_content, a.category_id = text, cat_id
+        a.keywords = main.get("keywords") or a.keywords or []
         if status in RELEASED:
             a.title, a.content = title, text
         else:                                                 # a draft or review article has no published text yet
@@ -856,7 +859,7 @@ def _item(a: SnArticle, cats: dict, title: str | None, content: str, category_id
     return {
         "entry_id": a.id, "title": title, "content": content, "category_id": category_id,
         "category": c.path if c else "Uncategorized", "category_position": c.position if c else 99999, "color": "slate",
-        "secondary": [], "labels": [stage, *(a.labels or [])],
+        "secondary": [], "labels": [stage, *(a.labels or [])], "keywords": a.keywords or [],
         "number": a.number, "source_url": kb_url(a.number), "source_title": a.number,
         "manual_edit": False, "revision": a.revision, "_order": (a.number or "~", a.id),
     }
