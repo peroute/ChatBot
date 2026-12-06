@@ -1,5 +1,5 @@
 "use client";
-import { BookOpenCheck, ChartColumn, Check, ChevronDown, ChevronsUpDown, GitCompareArrows, Globe, History, Info, Link2, ListChecks, LogOut, Plus, Rocket, Settings, UserRound, Users, Bot as BotIcon } from "lucide-react";
+import { BookOpenCheck, ChartColumn, Check, ChevronDown, ChevronsUpDown, GitCompareArrows, Globe, History, Info, Link2, ListChecks, LogOut, Plus, Rocket, Settings, UserRound, Users, Bot as BotIcon, LayoutDashboard } from "lucide-react";
 import Link from "next/link";
 import { useParams, usePathname, useRouter } from "next/navigation";
 import { useEffect, useRef, useState, type ReactNode } from "react";
@@ -29,6 +29,7 @@ const NAV: { group?: string; items: { href: string; label: string; icon: typeof 
   ] },
   */
   { items: [
+    { href: "/home", label: "Home", icon: LayoutDashboard },
     { href: "/servicenow", label: "To do", icon: ListChecks, badge: "sn", exact: true },
     { href: "/servicenow/kb", label: "Knowledge base", icon: BookOpenCheck },
     { href: "/servicenow/web-pages", label: "Web pages", icon: Globe },
@@ -100,7 +101,7 @@ export function Shell({ children }: { children: ReactNode }) {
           {open && (
             <div className="rise absolute left-3 right-3 top-full z-30 mt-1 rounded-xl border border-line bg-white p-1 text-ink shadow-lg">
               {bots?.map((b) => (
-                <button key={b.key} onClick={() => { setOpen(false); router.push(`/${b.key}/servicenow`); }} className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[13px] hover:bg-neutral-100">
+                <button key={b.key} onClick={() => { setOpen(false); router.push(`/${b.key}/home`); }} className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[13px] hover:bg-neutral-100">
                   <span className="flex-1 truncate font-medium">{b.name}</span>
                   {!!b.sn_waiting && <span className="text-xs tabular-nums text-muted">{b.sn_waiting}</span>}
                   {b.key === bot && <Check className="size-3.5" />}

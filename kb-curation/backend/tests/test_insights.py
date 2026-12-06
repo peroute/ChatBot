@@ -106,3 +106,20 @@ def test_insights_route_and_release_access(kb, env) -> None:
         assert TestClient(app).get("/api/chatbots/k12/servicenow/insights").status_code == 404
     finally:
         app.dependency_overrides.clear()
+
+
+def test_home_page_numbers(env) -> None:
+    from app import home
+    from app.models import User
+    from sn_helpers import CATS, rec
+
+    s, bot, sn = env
+    sn.import_kb(s, bot, {"categories": CATS, "articles": [rec("KB1", "published"), rec("KB2", "review")]}, "ServiceNow import")
+    admin = User(name="Ada Admin", password_hash="x", is_admin=True)
+    d = home.home(s, bot, None, admin)
+    assert d["live"] == 1 and d["todo"]["total"] == 1 and d["last_import"] is not None
+    assert d["categories"] and sum(c["articles"] for c in d["categories"]) == 1
+    assert d["chatbot"] is not None and d["chatbot"]["entries"] == 0 and d["recent"]
+    assert d["releases"] is not None and d["releases"]["unreleased"] == 1
+    limited = home.home(s, bot, {-1}, User(name="Lee", password_hash="x"))       # sees no category: no chatbot, no history
+    assert limited["chatbot"] is None and limited["recent"] == [] and limited["releases"] is None and limited["live"] == 0
