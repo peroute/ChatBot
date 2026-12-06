@@ -7,6 +7,7 @@ paragraphs), '- ' bullets, '1. ' steps, 'a | b' table rows and [text](url) links
 from __future__ import annotations
 
 import re
+import zipfile
 from io import BytesIO
 
 from docx import Document
@@ -270,4 +271,17 @@ def build(items: list[dict], bullets_as_steps: bool = False) -> bytes:
                 _add_text(last, ln)
     buf = BytesIO()
     doc.save(buf)
-    return buf.getvalue()
+    return _stable(buf.getvalue())
+
+
+def _stable(data: bytes) -> bytes:
+    """The same Word file with its inner timestamps fixed, so the same content always gives the same bytes. The live
+    chatbot decides whether its knowledge base changed by hashing this file; with real timestamps it reloaded every check."""
+    out = BytesIO()
+    with zipfile.ZipFile(BytesIO(data)) as src, zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as dst:
+        for info in src.infolist():
+            fixed = zipfile.ZipInfo(info.filename, date_time=(1980, 1, 1, 0, 0, 0))
+            fixed.compress_type = zipfile.ZIP_DEFLATED
+            fixed.external_attr = info.external_attr
+            dst.writestr(fixed, src.read(info.filename))
+    return out.getvalue()
