@@ -1,96 +1,132 @@
 {
  "fps": 30,
- "total": 115.575,
+ "total": 148.4,
  "scenes": [
   {
    "id": "intro",
    "audio": "intro.mp3",
    "from": 0.0,
-   "dur": 12.299,
+   "dur": 13.44,
    "cues": {
-    "sn": 9.521,
-    "bot": 10.218,
-    "person": 5.724
+    "person": 5.22,
+    "kbc": 9.75,
+    "bot": 11.567
+   }
+  },
+  {
+   "id": "home",
+   "audio": "home.mp3",
+   "from": 13.44,
+   "dur": 14.0,
+   "cues": {
+    "needs": 2.932,
+    "flow": 5.08,
+    "live": 11.652
    }
   },
   {
    "id": "import",
    "audio": "import.mp3",
-   "from": 12.299,
-   "dur": 22.377,
+   "from": 27.44,
+   "dur": 19.76,
    "cues": {
-    "tabs": 5.55,
-    "internal": 15.976,
-    "out": 19.517
+    "tabs": 7.54,
+    "internal": 14.873,
+    "out": 17.984
    }
   },
   {
    "id": "webpages",
    "audio": "webpages.mp3",
-   "from": 34.676,
-   "dur": 16.432,
+   "from": 47.2,
+   "dur": 15.44,
    "cues": {
-    "chips": 2.044,
-    "ok": 6.618,
-    "ai": 9.347
+    "chips": 1.814,
+    "pull": 6.546,
+    "ai": 9.24
    }
   },
   {
    "id": "todo",
    "audio": "todo.mp3",
-   "from": 51.108,
-   "dur": 10.163,
+   "from": 62.64,
+   "dur": 4.88,
    "cues": {
-    "badge": 2.091,
-    "row": 3.426
+    "badge": 1.287,
+    "row": 3.033
    }
   },
   {
    "id": "article",
    "audio": "article.mp3",
-   "from": 61.271,
-   "dur": 18.011,
+   "from": 67.52,
+   "dur": 15.6,
    "cues": {
-    "reason": 1.754,
-    "diff": 5.156,
-    "click": 10.81,
-    "state": 15.651
+    "reason": 1.18,
+    "diff": 4.1,
+    "click": 9.604,
+    "state": 13.513
    }
   },
   {
    "id": "release",
    "audio": "release.mp3",
-   "from": 79.282,
-   "dur": 19.915,
+   "from": 83.12,
+   "dur": 14.88,
    "cues": {
-    "next": 4.238,
-    "click": 5.887,
-    "history": 9.451,
-    "filter": 12.179
+    "next": 4.07,
+    "click": 5.593,
+    "history": 8.86,
+    "record": 11.48
+   }
+  },
+  {
+   "id": "chatbot",
+   "audio": "chatbot.mp3",
+   "from": 98.0,
+   "dur": 18.08,
+   "cues": {
+    "kb": 1.26,
+    "follows": 7.26,
+    "review": 12.073,
+    "approve": 13.86
+   }
+  },
+  {
+   "id": "publish",
+   "audio": "publish.mp3",
+   "from": 116.08,
+   "dur": 13.92,
+   "cues": {
+    "click": 0.63,
+    "switch": 3.588,
+    "live": 5.993,
+    "off": 8.98
    }
   },
   {
    "id": "history",
    "audio": "history.mp3",
-   "from": 99.197,
-   "dur": 8.491,
+   "from": 130.0,
+   "dur": 8.56,
    "cues": {
-    "list": 3.217,
-    "users": 4.923
+    "list": 2.964,
+    "users": 5.049
    }
   },
   {
    "id": "outro",
    "audio": "outro.mp3",
-   "from": 107.688,
-   "dur": 7.887,
+   "from": 138.56,
+   "dur": 9.84,
    "cues": {
-    "s0": 0.546,
-    "s1": 1.545,
-    "s2": 2.311,
-    "s3": 3.53,
-    "s4": 4.552,
-    "end": 5.574
+    "s0": 0.5,
+    "s1": 1.633,
+    "s2": 2.5,
+    "s3": 3.517,
+    "s4": 4.56,
+    "s5": 5.75,
+    "end": 6.916
    }
   }
  ]

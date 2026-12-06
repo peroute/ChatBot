@@ -1,10 +1,13 @@
 [
- {"id":"intro","text":"This is KB Curation. It keeps the answers our chatbots give accurate, and makes sure a person approves every one of them. Here's how an answer gets from ServiceNow to the chatbot."},
- {"id":"import","text":"It starts in ServiceNow. Every help article comes in with its category, its state, and its flags. The states are the same as ServiceNow's: draft, in review, published, pending retirement, and retired. Internal only marks articles meant for staff, not for students or parents."},
- {"id":"webpages","text":"Next, each category is linked to the TTU web pages its articles are based on. Those pages are checked on a schedule. When one changes, the AI reads what changed, and suggests an update, a new article, or a retirement."},
- {"id":"todo","text":"Everything that needs a person lands in To do: changes waiting for review, suggested retirements, and web pages that can't be read."},
- {"id":"article","text":"Open an article to see why it was suggested, which web page it came from, and exactly what changed. The AI only suggests. Nothing changes until a person publishes it, or sends it back to draft. And editing a published article never takes it offline."},
- {"id":"release","text":"Publishing doesn't reach the chatbot on its own. When you're ready, release a version: a numbered snapshot of the whole knowledge base, with every article labeled with its state and flags. The chatbot reads the latest release, and shows students and parents only published articles that aren't internal."},
+ {"id":"intro","text":"This is KB Curation. It keeps the answers our chatbots give accurate, and makes sure a person approves every change. Here's how an answer travels from ServiceNow, through KB Curation, to the live chatbot."},
+ {"id":"home","text":"Everything starts on Home. At the top is what needs you right now. Below that, the whole flow at a glance: when ServiceNow was last pulled, how many web pages are being watched, the latest release, and what the live chatbot is reading."},
+ {"id":"import","text":"The articles come from ServiceNow. Each one arrives with its category, its state, its keywords, and its flags. The states are the same as ServiceNow's: draft, in review, published, pending retirement, and retired. Internal only marks articles meant for staff, not for students or parents."},
+ {"id":"webpages","text":"Next, each category is linked to the TTU web pages its articles are based on. Every page is pulled twice a day. When one changes, the AI reads what changed, and suggests an update, a new article, or a retirement."},
+ {"id":"todo","text":"Every suggestion lands in To do, and waits there for a person."},
+ {"id":"article","text":"Open one to see why it was suggested, which web page it came from, and exactly what changed. The AI only suggests. Nothing changes until a person publishes it, or sends it back to draft. And the published article stays live the whole time."},
+ {"id":"release","text":"Publishing an article doesn't send it anywhere yet. When you're ready, release a version: a numbered snapshot of the whole knowledge base, with every article labeled with its state and flags. It's the record of exactly what was approved, and when."},
+ {"id":"chatbot","text":"The chatbot has its own knowledge base: a shorter set of entries, written for students and parents. Each entry follows an article in KB Curation. So when that article is published, the change shows up in Chatbot review. Approve it, edit it first, or turn it down."},
+ {"id":"publish","text":"Then publish the chatbot knowledge base as a new version. With the switch on, the live chatbot picks it up at its next check, within about thirty minutes. Turn the switch off, and the chatbot goes back to its own Word document."},
  {"id":"history","text":"Every decision, who made it and when, is kept in History. And admins choose who can open each knowledge base."},
- {"id":"outro","text":"Import. Watch. Suggest. Review. Release. That's KB Curation."}
+ {"id":"outro","text":"Import. Watch. Suggest. Review. Release. Publish. That's KB Curation."}
 ]

@@ -4,14 +4,17 @@ FPS = 30
 LEAD, TAIL = 0.5, 0.7          # silence before/after each scene's narration
 scenes = json.load(open("script.json"))
 cues = {   # phrase -> cue name, per scene
- "import": {"its state": "tabs", "Internal only": "internal", "students or parents": "out"},
- "webpages": {"linked to the TTU": "chips", "checked on a schedule": "ok", "the AI reads": "ai"},
- "todo": {"lands in To do": "badge", "changes waiting": "row"},
- "article": {"why it was suggested": "reason", "exactly what changed": "diff", "publishes it": "click", "never takes it offline": "state"},
- "release": {"release a version": "next", "numbered snapshot": "click", "labeled with": "history", "The chatbot reads": "filter"},
+ "intro": {"a person approves": "person", "through KB Curation": "kbc", "to the live chatbot": "bot"},
+ "home": {"what needs you": "needs", "the whole flow": "flow", "what the live chatbot": "live"},
+ "import": {"The states": "tabs", "Internal only": "internal", "students or parents": "out"},
+ "webpages": {"linked to the TTU": "chips", "pulled twice a day": "pull", "the AI reads": "ai"},
+ "todo": {"lands in To do": "badge", "waits there": "row"},
+ "article": {"why it was suggested": "reason", "exactly what changed": "diff", "publishes it": "click", "stays live": "state"},
+ "release": {"release a version": "next", "numbered snapshot": "click", "labeled with": "history", "the record": "record"},
+ "chatbot": {"its own knowledge base": "kb", "follows an article": "follows", "shows up in Chatbot review": "review", "Approve it": "approve"},
+ "publish": {"publish the chatbot": "click", "With the switch on": "switch", "picks it up": "live", "Turn the switch off": "off"},
  "history": {"kept in History": "list", "admins choose": "users"},
- "outro": {"Import.": "s0", "Watch.": "s1", "Suggest.": "s2", "Review.": "s3", "Release.": "s4", "That's": "end"},
- "intro": {"ServiceNow": "sn", "to the chatbot": "bot", "a person approves": "person"},
+ "outro": {"Import.": "s0", "Watch.": "s1", "Suggest.": "s2", "Review.": "s3", "Release.": "s4", "Publish.": "s5", "That's": "end"},
 }
 out, vtt, t0 = [], ["WEBVTT", ""], 0.0
 def ts(s): h=int(s//3600); m=int(s%3600//60); return f"{h:02d}:{m:02d}:{s%60:06.3f}"

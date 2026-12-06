@@ -1,121 +1,169 @@
 WEBVTT
 
-00:00:00.546 --> 00:00:02.329
+00:00:00.500 --> 00:00:01.900
 This is KB Curation.
 
-00:00:02.462 --> 00:00:04.999
+00:00:01.940 --> 00:00:04.740
 It keeps the answers our chatbots give accurate,
 
-00:00:05.039 --> 00:00:07.739
-and makes sure a person approves every one of them.
+00:00:04.780 --> 00:00:07.084
+and makes sure a person approves every change.
 
-00:00:08.093 --> 00:00:11.408
-Here's how an answer gets from ServiceNow to the chatbot.
+00:00:07.124 --> 00:00:09.710
+Here's how an answer travels from ServiceNow,
 
-00:00:12.845 --> 00:00:14.686
-It starts in ServiceNow.
+00:00:09.750 --> 00:00:12.990
+through KB Curation, to the live chatbot.
 
-00:00:15.249 --> 00:00:17.809
-Every help article comes in with its category,
+00:00:13.940 --> 00:00:15.313
+Everything starts on Home.
 
-00:00:17.849 --> 00:00:19.957
-its state, and its flags.
+00:00:15.353 --> 00:00:17.853
+At the top is what needs you right now.
 
-00:00:20.404 --> 00:00:22.744
+00:00:17.893 --> 00:00:20.012
+Below that, the whole flow at a glance:
+
+00:00:20.052 --> 00:00:23.680
+when ServiceNow was last pulled, how many web pages are being watched,
+
+00:00:23.720 --> 00:00:26.990
+the latest release, and what the live chatbot is reading.
+
+00:00:27.940 --> 00:00:29.660
+The articles come from ServiceNow.
+
+00:00:29.700 --> 00:00:32.740
+Each one arrives with its category, its state,
+
+00:00:32.780 --> 00:00:34.940
+its keywords, and its flags.
+
+00:00:34.980 --> 00:00:37.580
 The states are the same as ServiceNow's:
 
-00:00:22.784 --> 00:00:26.506
+00:00:37.620 --> 00:00:41.290
 draft, in review, published, pending retirement,
 
-00:00:26.546 --> 00:00:27.713
+00:00:41.330 --> 00:00:42.273
 and retired.
 
-00:00:28.275 --> 00:00:31.312
+00:00:42.313 --> 00:00:45.140
 Internal only marks articles meant for staff,
 
-00:00:31.387 --> 00:00:33.239
+00:00:45.180 --> 00:00:46.750
 not for students or parents.
 
-00:00:35.199 --> 00:00:39.095
+00:00:47.700 --> 00:00:51.780
 Next, each category is linked to the TTU web pages its articles are
 
-00:00:39.135 --> 00:00:40.035
+00:00:51.820 --> 00:00:52.460
 based on.
 
-00:00:40.482 --> 00:00:42.682
-Those pages are checked on a schedule.
+00:00:52.500 --> 00:00:54.732
+Every page is pulled twice a day.
 
-00:00:42.815 --> 00:00:45.771
+00:00:54.772 --> 00:00:58.420
 When one changes, the AI reads what changed,
 
-00:00:45.811 --> 00:00:49.927
+00:00:58.460 --> 00:01:02.190
 and suggests an update, a new article, or a retirement.
 
-00:00:51.631 --> 00:00:54.459
-Everything that needs a person lands in To do:
+00:01:03.140 --> 00:01:07.070
+Every suggestion lands in To do, and waits there for a person.
 
-00:00:54.534 --> 00:00:57.814
-changes waiting for review, suggested retirements,
+00:01:08.020 --> 00:01:11.440
+Open one to see why it was suggested, which web page it came from,
 
-00:00:57.854 --> 00:01:00.089
-and web pages that can't be read.
+00:01:11.480 --> 00:01:13.080
+and exactly what changed.
 
-00:01:01.817 --> 00:01:04.459
-Open an article to see why it was suggested,
-
-00:01:04.499 --> 00:01:07.872
-which web page it came from, and exactly what changed.
-
-00:01:08.226 --> 00:01:10.241
+00:01:13.120 --> 00:01:15.630
 The AI only suggests.
 
-00:01:10.502 --> 00:01:12.993
+00:01:15.670 --> 00:01:18.247
 Nothing changes until a person publishes it,
 
-00:01:13.033 --> 00:01:14.803
+00:01:18.287 --> 00:01:19.980
 or sends it back to draft.
 
-00:01:15.157 --> 00:01:18.425
-And editing a published article never takes it offline.
+00:01:20.020 --> 00:01:22.670
+And the published article stays live the whole time.
 
-00:01:19.828 --> 00:01:22.540
-Publishing doesn't reach the chatbot on its own.
+00:01:23.620 --> 00:01:25.708
+Publishing an article doesn't send it anywhere yet.
 
-00:01:22.673 --> 00:01:24.804
+00:01:25.748 --> 00:01:28.580
 When you're ready, release a version:
 
-00:01:24.995 --> 00:01:27.730
+00:01:28.620 --> 00:01:31.116
 a numbered snapshot of the whole knowledge base,
 
-00:01:27.770 --> 00:01:31.015
+00:01:31.156 --> 00:01:33.980
 with every article labeled with its state and flags.
 
-00:01:31.461 --> 00:01:35.253
-The chatbot reads the latest release, and shows students and parents
+00:01:34.020 --> 00:01:36.680
+It's the record of exactly what was approved,
 
-00:01:35.293 --> 00:01:37.923
-only published articles that aren't internal.
+00:01:36.720 --> 00:01:37.550
+and when.
 
-00:01:39.709 --> 00:01:43.627
+00:01:38.500 --> 00:01:40.860
+The chatbot has its own knowledge base:
+
+00:01:40.900 --> 00:01:44.156
+a shorter set of entries, written for students and parents.
+
+00:01:44.196 --> 00:01:47.607
+Each entry follows an article in KB Curation.
+
+00:01:47.647 --> 00:01:51.237
+So when that article is published, the change shows up in Chatbot
+
+00:01:51.277 --> 00:01:51.820
+review.
+
+00:01:51.860 --> 00:01:55.630
+Approve it, edit it first, or turn it down.
+
+00:01:56.580 --> 00:01:59.628
+Then publish the chatbot knowledge base as a new version.
+
+00:01:59.668 --> 00:02:03.614
+With the switch on, the live chatbot picks it up at its next check,
+
+00:02:03.654 --> 00:02:05.020
+within about thirty minutes.
+
+00:02:05.060 --> 00:02:08.753
+Turn the switch off, and the chatbot goes back to its own Word
+
+00:02:08.793 --> 00:02:09.550
+document.
+
+00:02:10.500 --> 00:02:14.640
 Every decision, who made it and when, is kept in History.
 
-00:01:43.888 --> 00:01:46.925
+00:02:14.680 --> 00:02:18.110
 And admins choose who can open each knowledge base.
 
-00:01:48.234 --> 00:01:49.042
+00:02:19.060 --> 00:02:20.153
 Import.
 
-00:01:49.233 --> 00:01:49.959
+00:02:20.193 --> 00:02:20.990
 Watch.
 
-00:01:49.999 --> 00:01:50.957
+00:02:21.060 --> 00:02:22.037
 Suggest.
 
-00:01:51.218 --> 00:01:52.049
+00:02:22.077 --> 00:02:23.080
 Review.
 
-00:01:52.240 --> 00:01:53.128
+00:02:23.120 --> 00:02:24.270
 Release.
 
-00:01:53.262 --> 00:01:54.905
+00:02:24.310 --> 00:02:25.436
+Publish.
+
+00:02:25.476 --> 00:02:27.950
 That's KB Curation.
