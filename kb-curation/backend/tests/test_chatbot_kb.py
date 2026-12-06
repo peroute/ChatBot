@@ -300,6 +300,11 @@ def test_feed_for_the_live_chatbot(kb, env, monkeypatch) -> None:
         back = parse(doc.content)                                                      # the chatbot gets every entry, text unchanged
         assert [e["title"] for e in back] == ["Refund Policy", "Graduate Certificates"]
         assert "No refunds after 30 days." in back[0]["content"]
+        # the chatbot reloads when the file's hash changes, so the same version must always be the same bytes
+        import zipfile
+        from io import BytesIO
+        assert c.get("/api/chatbot-feed/k12/document", headers=h).content == doc.content
+        assert {i.date_time for i in zipfile.ZipFile(BytesIO(doc.content)).infolist()} == {(1980, 1, 1, 0, 0, 0)}
         assert c.put("/api/chatbots/k12/chatbot/feed", json={"on": False}).json()["feed_on"] is False
         assert c.get("/api/chatbot-feed/k12", headers=h).json()["enabled"] is False
     finally:
