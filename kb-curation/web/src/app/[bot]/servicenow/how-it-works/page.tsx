@@ -3,12 +3,20 @@ import Link from "next/link";
 import { Fragment, useRef, useState, type ReactNode } from "react";
 import { Play, X } from "lucide-react";
 import { useApi } from "@/lib/api";
-import type { SnOverview, SnState } from "@/lib/sn";
+import type { SnState } from "@/lib/sn";
 import { useBot } from "@/components/shell";
 import { Badge, Card, ErrorNote, Loading, Page, PageHeader, SnStateBadge, Tabs } from "@/components/ui";
 import { cn } from "@/lib/utils";
 
 type Step = { t: string; you?: boolean; who: string; d: ReactNode; see?: [string, string]; stat?: [ReactNode, string]; after?: ReactNode };
+// The parts of the Home numbers this page shows beside each step.
+type Flow = {
+  total: number; live: number; last_import: string | null;
+  todo: { total: number };
+  pages: { total: number; error: number };
+  releases: { latest: { number: number; at: string } | null; unreleased: number } | null;
+  chatbot: { entries: number; waiting: number; unpublished: number; version: { number: number; at: string } | null; source: { configured: boolean; feed_on: boolean; feed_ready: boolean } } | null;
+};
 const day = (s: string) => new Date(s).toLocaleDateString(undefined, { month: "short", day: "numeric" });
 
 const LIFE: { s: SnState; d: string; moves: string[]; by: string }[] = [
@@ -19,7 +27,7 @@ const LIFE: { s: SnState; d: string; moves: string[]; by: string }[] = [
   { s: "retired", d: "Out of use. Kept, and still in releases, labeled Retired.", moves: ["Restore (back to draft)"], by: "A reviewer" },
 ];
 
-// A narrated two-minute tour (with captions). Files live in web/public/how-it-works.
+// A narrated tour (with captions), rebuilt from kb-curation/tour-video. Files live in web/public/how-it-works.
 const TOUR = `${process.env.NEXT_PUBLIC_BASE_PATH ?? ""}/how-it-works`;
 
 function VideoTour() {
@@ -37,8 +45,8 @@ function VideoTour() {
           </span>
         </span>
         <span className="min-w-0">
-          <span className="block text-sm font-semibold text-ink">Watch the 2-minute tour</span>
-          <span className="mt-0.5 block text-[13px] text-muted">From ServiceNow to the chatbot: web pages, AI suggestions, review and release. Narrated, with captions.</span>
+          <span className="block text-sm font-semibold text-ink">Watch the 2½-minute tour</span>
+          <span className="mt-0.5 block text-[13px] text-muted">From ServiceNow to the live chatbot: Home, web pages, AI suggestions, review, release and the chatbot KB. Narrated, with captions.</span>
         </span>
         <span className="ml-auto hidden shrink-0 text-xs font-medium text-ink sm:block">Play ▸</span>
       </button>
@@ -52,7 +60,7 @@ function VideoTour() {
         <track kind="captions" src={`${TOUR}/tour.vtt`} srcLang="en" label="English" default />
       </video>
       <div className="flex items-center justify-between bg-white px-4 py-2 text-xs text-muted">
-        <span>How KB Curation works · 2 min · captions on (turn them off in the player)</span>
+        <span>How KB Curation works · 2½ min · captions on (turn them off in the player)</span>
         <button type="button" onClick={() => setOpen(false)} className="flex items-center gap-1 rounded-md px-2 py-1 font-medium text-ink hover:bg-neutral-100">
           <X className="size-3.5" /> Close
         </button>
@@ -63,36 +71,45 @@ function VideoTour() {
 
 export default function SnHowItWorksPage() {
   const bot = useBot();
-  const [tab, setTab] = useState<"big" | "life">("big");
-  const o = useApi<SnOverview>(`/api/chatbots/${bot}/servicenow/overview`);
+  const [tab, setTab] = useState<"big" | "life" | "chatbot">("big");
+  const o = useApi<Flow>(`/api/chatbots/${bot}/home`);
   const d = o.data;
+  const cb = d?.chatbot;
+  const rel = d?.releases?.latest;
 
   const steps: Step[] = d ? [
     { t: "ServiceNow articles", who: "Import, can run again", see: ["See them in Knowledge base", "/servicenow/kb"],
-      d: "The help articles come from ServiceNow with their categories, state (draft, in review, published…) and flags (Internal only when there's no \"Public view\"). On a new import: changed only in ServiceNow, ServiceNow wins; changed only here, this app wins; changed in both, ServiceNow's version waits for a reviewer.",
-      stat: d.import ? [d.import.articles, `imported ${day(d.import.at)}`] : ["—", "not imported yet"] },
+      d: "The help articles come from ServiceNow with their categories, state (draft, in review, published…), keywords and flags (Internal only when there's no \"Public view\"). On a new import: changed only in ServiceNow, ServiceNow wins; changed only here, this app wins; changed in both, ServiceNow's version waits for a reviewer.",
+      stat: d.last_import ? [d.total, `articles, pulled ${day(d.last_import)}`] : ["—", "not imported yet"] },
     { t: "Link web pages", you: true, who: "You", see: ["See them in Web pages", "/servicenow/web-pages"],
-      d: "Each category is linked to the TTU web pages its articles are based on.", stat: [d.links.total, "links watched"] },
-    { t: "Scheduled check", who: "Automatic", d: "Each page is read again on its own schedule (set in Web pages, or checked by hand) and compared with the last time.",
-      after: <p className="ml-11 rounded-lg border border-orange-200 bg-orange-50 px-3 py-1.5 text-xs text-orange-700">If a page can&apos;t be read, it shows in To do → Needs attention</p> },
+      d: "Each category is linked to the TTU web pages its articles are based on.", stat: [d.pages.total, "pages watched"] },
+    { t: "Scheduled check", who: "Automatic", d: "Every page is read again at 12 pm and 3 pm (Lubbock time), or when you press Check now, and compared with the last time. Web pages shows when each was last pulled.",
+      after: <p className="ml-11 rounded-lg border border-orange-200 bg-orange-50 px-3 py-1.5 text-xs text-orange-700">If a page can&apos;t be read, it shows in To do → Needs attention{d.pages.error ? ` (${d.pages.error} now)` : ""}</p> },
     { t: "AI suggests a change", who: "Automatic",
       d: <>When a page changed, the AI reads what changed and suggests one of:
         <span className="mt-2 flex flex-wrap gap-1.5"><Badge tone="amber">A change, in review</Badge><Badge tone="amber">A new article, in review</Badge><Badge tone="orange">Pending retirement</Badge></span></>,
       after: <p className="ml-11 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-xs text-indigo-700">Or a person writes or edits one in Knowledge base and sends it for review. It joins here.</p> },
-    { t: "Review", you: true, who: "You", see: ["Happens in To do", "/servicenow"], stat: [d.waiting, "waiting now"],
-      d: "Publish it or send it back to draft. For a retirement: retire it or keep it published. Nothing changes without this step." },
-    { t: "Release", you: true, who: "You", see: ["Happens in Release", "/servicenow/publish"],
-      stat: d.published ? [`v${d.published.number}`, `since ${day(d.published.created_at)}`] : ["—", "none yet"],
-      d: "Saves a numbered version of the whole knowledge base, every article labeled with its state and flags. A published article reaches the chatbot only in the next release; until then it is \"Published, not released yet\"." },
-    { t: "Chatbot answers", who: "Automatic",
-      d: <>The chatbot reads the latest release and filters by label: for students and parents, only Published articles without Internal only. Or it takes <b>everything right now</b> (Knowledge base → More), each article labeled with its stage: Draft, In review, Published, not released yet, Released in vN, Pending retirement or Retired.</> },
+    { t: "Review", you: true, who: "You", see: ["Happens in To do", "/servicenow"], stat: [d.todo.total, "waiting now"],
+      d: "Open the suggestion to see why it was made, which web page it came from and exactly what changed. Publish it or send it back to draft. For a retirement: retire it or keep it published. The published article stays live the whole time." },
+    { t: "Release", you: true, who: "Admins", see: ["Happens in Release", "/servicenow/publish"],
+      stat: rel ? [`v${rel.number}`, `since ${day(rel.at)}`] : ["—", "none yet"],
+      d: <>Saves a numbered version of the whole knowledge base, every article labeled with its state and flags. It is the record of exactly what was approved, and when. Until an article is in a release it shows as &quot;Published, not released yet&quot;{d.releases?.unreleased ? <> ({d.releases.unreleased} now)</> : null}.</> },
+    { t: "Chatbot review", you: true, who: "You", see: ["Happens in Chatbot → Review", "/chatbot/review"], stat: cb ? [cb.waiting, "waiting now"] : undefined,
+      d: "The chatbot has its own, shorter knowledge base, written for students and parents. Each entry follows a KB Curation article. When that article is published, changed or retired, the matching change waits here: approve it, edit it first, or turn it down.",
+      after: <p className="ml-11 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-xs text-indigo-700">Or edit an entry yourself in Chatbot KB → View on one page. That needs no review and goes out with the next version.</p> },
+    { t: "Publish the chatbot KB", you: true, who: "Admins", see: ["Happens in Chatbot → Publish", "/chatbot/publish"],
+      stat: cb?.version ? [`v${cb.version.number}`, `${cb.entries} entries`] : ["—", "none yet"],
+      d: <>Saves the approved chatbot knowledge base as a numbered version. Nothing approved reaches the chatbot before this{cb?.unpublished ? <> ({cb.unpublished} approved and not published yet)</> : null}.</> },
+    { t: "Live chatbot answers", who: "Automatic", stat: cb ? [cb.source.feed_on ? "On" : "Off", "the switch"] : undefined,
+      d: <>With the switch <b>Chatbot uses KB Curation</b> on (Chatbot → Publish), the live chatbot reads the latest published version at its next check, within about 30 minutes. With it off, the chatbot answers from its own Word document.</> },
   ] : [];
 
   return (
     <Page>
-      <PageHeader title="How it works" description={tab === "big" ? "How an answer gets from ServiceNow to the chatbot, and where a person steps in." : "The same states as ServiceNow. Every article is in exactly one."} />
+      <PageHeader title="How it works" description={tab === "big" ? "How an answer gets from ServiceNow to the live chatbot, and where a person steps in."
+        : tab === "life" ? "The same states as ServiceNow. Every article is in exactly one." : "The chatbot's own knowledge base, and how it stays in step with KB Curation."} />
       <VideoTour />
-      <Tabs className="mb-5" value={tab} onChange={setTab} items={[{ value: "big", label: "The big picture" }, { value: "life", label: "An article's life" }]} />
+      <Tabs className="mb-5" value={tab} onChange={setTab} items={[{ value: "big", label: "The big picture" }, { value: "life", label: "An article's life" }, { value: "chatbot", label: "The chatbot KB" }]} />
       {o.error && <ErrorNote>{o.error}</ErrorNote>}
       {tab === "big" ? (!d ? (!o.error && <Loading />) : (
         <div className="grid gap-6 lg:grid-cols-[1fr_260px]">
@@ -115,6 +132,10 @@ export default function SnHowItWorksPage() {
           </div>
           <div className="space-y-4 text-[13px]">
             <Card className="p-4">
+              <p className="mb-1 font-semibold">Start on Home</p>
+              Home shows what needs you right now and the same flow with live numbers. <Link href={`/${bot}/home`} className="font-medium underline">Open Home →</Link>
+            </Card>
+            <Card className="p-4">
               <p className="mb-2 font-semibold">Who does what</p>
               <p className="flex items-center gap-2"><span className="size-4 rounded-full bg-ink" /> A person does this step</p>
               <p className="mt-1 flex items-center gap-2"><span className="size-4 rounded-full bg-neutral-200" /> Happens on its own</p>
@@ -125,11 +146,11 @@ export default function SnHowItWorksPage() {
             </Card>
             <Card className="p-4">
               <p className="mb-1 font-semibold">Safe by design</p>
-              The AI only suggests. Nothing changes until a person publishes it <b>and</b> releases a version. Every article is labeled, so the chatbot can leave out what students shouldn&apos;t see.
+              The AI only suggests. Nothing reaches students until a person publishes the article, approves it for the chatbot <b>and</b> publishes a chatbot KB version.
             </Card>
           </div>
         </div>
-      )) : (
+      )) : tab === "life" ? (
         <>
           <div className="grid gap-3 md:grid-cols-5">
             {LIFE.map((x) => (
@@ -144,9 +165,10 @@ export default function SnHowItWorksPage() {
           </div>
           <div className="mt-5 grid gap-4 md:grid-cols-2">
             <Card className="p-4 text-[13px] leading-relaxed">
-              <p className="mb-1.5 text-sm font-semibold">Flags</p>
+              <p className="mb-1.5 text-sm font-semibold">Flags and keywords</p>
               <p><Badge tone="violet">Internal only</Badge> For staff, not students or parents. Set on import when ServiceNow has no &quot;Public view&quot; (for example K12 Agents only). A reviewer can change it.</p>
-              <p className="mt-1.5">Only one flag today. Anyone can add a new one from an article&apos;s Flags checklist, and it&apos;s then there for every article. Flags go into every release after the state.</p>
+              <p className="mt-1.5">Anyone can add a new flag from an article&apos;s Flags checklist, and it&apos;s then there for every article. Flags go into every release after the state.</p>
+              <p className="mt-1.5">Keywords come from ServiceNow with each import. They show on the article and are included in search.</p>
             </Card>
             <Card className="p-4 text-[13px] leading-relaxed">
               <p className="mb-1.5 text-sm font-semibold">One article, many versions</p>
@@ -155,6 +177,23 @@ export default function SnHowItWorksPage() {
             </Card>
           </div>
         </>
+      ) : (
+        <div className="grid gap-4 md:grid-cols-2">
+          {([
+            ["Entries follow articles", <>The chatbot KB is a shorter set of entries, written for students and parents. Each entry follows one KB Curation article{cb ? <> ({cb.entries} entries now)</> : null}. Categories and links shows which entry follows which article.</>, ["Open Chatbot KB", "/chatbot"]],
+            ["Changes wait for review", <>When a followed article is published, changed or retired, the matching change waits in Chatbot review. Approve it, edit it first, or turn it down. Nothing changes in the chatbot KB until then.</>, ["Open Chatbot review", "/chatbot/review"]],
+            ["Editing an entry yourself", <>View on one page shows the whole chatbot KB as one document. Edit any entry in place. Your own edit needs no review; it goes out with the next version you publish.</>, ["View on one page", "/chatbot/all"]],
+            ["The chatbot's Word document", <>While the chatbot&apos;s Word document is still being edited, KB Curation checks it on a schedule. Changes made there are brought straight in and published as a new version, without review.</>, null],
+            ["Versions", <>Publish saves the approved chatbot KB as a numbered version. Every version can be downloaded, including the exact Word file the live chatbot is given.</>, ["Open Publish", "/chatbot/publish"]],
+            ["The switch", <>&quot;Chatbot uses KB Curation&quot; is on Chatbot → Publish, for admins. On: the live chatbot reads the latest published version at its next check, within about 30 minutes. Off: it answers from its own Word document.{cb ? <> It is <b>{cb.source.feed_on ? "on" : "off"}</b> now.</> : null}</>, ["Open Publish", "/chatbot/publish"]],
+          ] as [string, ReactNode, [string, string] | null][]).map(([t, body, see]) => (
+            <Card key={t} className="p-4 text-[13px] leading-relaxed">
+              <p className="mb-1.5 text-sm font-semibold">{t}</p>
+              <p>{body}</p>
+              {see && <Link href={`/${bot}${see[1]}`} className="mt-2 inline-block text-xs font-medium text-ink underline">{see[0]} →</Link>}
+            </Card>
+          ))}
+        </div>
       )}
     </Page>
   );

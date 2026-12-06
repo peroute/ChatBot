@@ -35,7 +35,7 @@ function camera(t, keys, d = 1.0) {
   let cur = camAt(null);
   for (const k of keys) {
     const target = camAt(k.box, k.zoom);
-    const p = interpolate(t, [k.t, k.t + d], [0, 1], { extrapolateLeft: "clamp", extrapolateRight: "clamp", easing: ease });
+    const p = interpolate(t, [k.t, k.t + (k.d || d)], [0, 1], { extrapolateLeft: "clamp", extrapolateRight: "clamp", easing: ease });
     if (p <= 0) break;
     cur = { z: cur.z + (target.z - cur.z) * p, tx: cur.tx + (target.tx - cur.tx) * p, ty: cur.ty + (target.ty - cur.ty) * p };
   }
@@ -118,50 +118,77 @@ const Chip = ({ children, bg, fg, style }) => <span style={{ background: bg, col
 
 // ── scenes (t = seconds since the scene started) ──────────────────────────────────────────
 const SCENES = {
+  home: { n: null, title: "Home: what needs you, and the whole flow", url: "kb-curation › TTU K-12 › Home",
+    render: (t) => <Screen t={t} shots={[{ src: "home.png" }]}
+      keys={[{ t: cue("home", "needs") - 0.4, box: box("home.needs", 20), zoom: 1.3 }, { t: cue("home", "flow") - 0.4, box: rect(276, 500, 1292, 260), zoom: 1.25 },
+             { t: cue("home", "live") - 0.6, box: rect(1080, 560, 490, 190), zoom: 1.8 }]}
+      rings={[{ b: rect(276, 342, 1292, 132), from: cue("home", "needs"), to: cue("home", "flow") - 0.4, label: "What needs you right now" },
+              { b: rect(276, 557, 1292, 192), from: cue("home", "flow"), to: cue("home", "live") - 0.6, label: "From ServiceNow to the live chatbot" },
+              { b: rect(1340, 572, 222, 130), from: cue("home", "live"), to: 99, label: "What the live chatbot reads" }]} /> },
   import: { n: 1, title: "Articles come in from ServiceNow", url: "kb-curation › TTU K-12 › Knowledge base",
-    render: (t) => <Screen t={t} shots={[{ src: "kb.png" }]}
-      keys={[{ t: cue("import", "tabs") - 0.4, box: box("kb.tabs", 30), zoom: 1.8 }, { t: cue("import", "internal") - 0.6, box: rect(560, 690, 860, 140), zoom: 1.7 }, { t: cue("import", "out") + 1.2, box: null }]}
+    render: (t) => <Screen t={t} shots={[{ src: "kb.png" }, { src: "kb-internal.png", at: cue("import", "internal") - 0.5 }]}
+      keys={[{ t: cue("import", "tabs") - 0.4, box: box("kb.tabs", 30), zoom: 1.8 }, { t: cue("import", "internal") - 0.6, box: rect(560, 215, 1010, 190), zoom: 1.5 }, { t: cue("import", "out") + 1.2, box: null }]}
       rings={[{ b: box("kb.tabs", 2), from: cue("import", "tabs"), to: cue("import", "internal") - 0.6, label: "Same states as ServiceNow" },
               { b: box("kb.internal", 3), from: cue("import", "internal") + 0.3, to: cue("import", "out") + 1.4, label: "Staff only" }]} /> },
   webpages: { n: 2, title: "Each category watches its TTU web pages", url: "kb-curation › TTU K-12 › Web pages",
     render: (t) => <Screen t={t} shots={[{ src: "webpages.png" }]}
-      keys={[{ t: cue("webpages", "chips") - 0.5, box: rect(320, 225, 1060, 90), zoom: 1.6 }, { t: cue("webpages", "ok") - 0.5, box: box("wp.ok", 20), zoom: 1.5 }, { t: cue("webpages", "ai") - 0.4, box: null }]}
-      rings={[{ b: rect(324, 230, 1052, 80), from: cue("webpages", "chips"), to: cue("webpages", "ok") - 0.5, label: "Page → the categories it keeps up to date" },
-              { b: box("wp.ok", 0), from: cue("webpages", "ok"), to: cue("webpages", "ai") - 0.3, label: "Checked on a schedule" }]}>
+      keys={[{ t: cue("webpages", "chips") - 0.5, box: rect(280, 330, 1000, 200), zoom: 1.5 }, { t: cue("webpages", "pull") - 0.5, box: box("wp.pull", 30), zoom: 1.5 }, { t: cue("webpages", "ai") - 0.4, box: null }]}
+      rings={[{ b: rect(540, 348, 410, 70), from: cue("webpages", "chips"), to: cue("webpages", "pull") - 0.5, label: "Page → the categories it keeps up to date" },
+              { b: box("wp.pull", 0), from: cue("webpages", "pull"), to: cue("webpages", "ai") - 0.3, label: "Pulled at 12 pm and 3 pm" }]}>
       <AiCard t={t - cue("webpages", "ai")} />
     </Screen> },
   todo: { n: 3, title: "To do: everything that needs a person", url: "kb-curation › TTU K-12 › To do",
     render: (t) => <Screen t={t} shots={[{ src: "todo.png" }]}
-      keys={[{ t: cue("todo", "row") - 0.3, box: box("todo.row", 40), zoom: 1.6 }]}
+      keys={[{ t: cue("todo", "row") - 0.3, box: box("todo.row", 40), zoom: 1.5 }]}
       rings={[{ b: box("todo.badge", 8), from: cue("todo", "badge") - 0.2, to: cue("todo", "row"), spot: false },
               { b: box("todo.row", 0), from: cue("todo", "row") + 0.2, to: 99, label: "Suggested by the AI" }]} /> },
   article: { n: 4, title: "A person reviews every change", url: "kb-curation › TTU K-12 › Article",
     render: (t) => {
       const click = cue("article", "click") + 0.6, pb = box("art.publish");
-      return <Screen t={t} shots={[{ src: "article.png" }, { src: "article-published.png", at: click + 0.15 }]}
-        keys={[{ t: cue("article", "reason") - 0.4, box: box("art.reason", 20), zoom: 1.5 }, { t: cue("article", "diff") - 0.4, box: rect(296, 538, 640, 40), zoom: 1.9 },
-               { t: cue("article", "click") - 1.0, box: rect(820, 660, 460, 120), zoom: 1.6 }, { t: cue("article", "state") - 0.6, box: rect(1290, 60, 290, 120), zoom: 1.7 }]}
-        rings={[{ b: box("art.reason", 2), from: cue("article", "reason"), to: cue("article", "diff") - 0.4, label: "Why, and which web page" },
-                { b: rect(298, 541, 640, 34), from: cue("article", "diff"), to: cue("article", "click") - 1.0, label: "Exactly what changed" },
-                { b: box("art.state2", 6), from: cue("article", "state"), to: 99, label: "Live the whole time" }]}
-        cursor={{ t0: cue("article", "click") - 0.6, t1: click - 0.1, click, from: [900, 840], to: [pb.x + pb.w / 2 - 8, pb.y + pb.h / 2] }} />;
+      return <Screen t={t} shots={[{ src: "article.png" }, { src: "article-diff.png", at: cue("article", "diff") - 0.6 }, { src: "article-published.png", at: click + 0.15 }]}
+        keys={[{ t: cue("article", "reason") - 0.4, box: box("art.reason", 20), zoom: 1.5 }, { t: cue("article", "diff") - 0.4, box: box("art.diff", 50), zoom: 1.6 },
+               { t: cue("article", "click") - 1.0, box: rect(820, 740, 460, 150), zoom: 1.6 }, { t: cue("article", "state") - 0.6, box: rect(1290, 30, 290, 120), zoom: 1.7 }]}
+        rings={[{ b: box("art.reason", 2), from: cue("article", "reason"), to: cue("article", "diff") - 0.6, label: "Why, and which web page" },
+                { b: box("art.diff", 4), from: cue("article", "diff"), to: cue("article", "click") - 1.0, label: "Exactly what changed" },
+                { b: box("art.state", 6), from: cue("article", "state"), to: 99, label: "Live the whole time" }]}
+        cursor={{ t0: cue("article", "click") - 0.6, t1: click - 0.1, click, from: [900, 800], to: [pb.x + pb.w / 2 - 8, pb.y + pb.h / 2] }} />;
     } },
-  release: { n: 5, title: "Release: what the chatbot reads", url: "kb-curation › TTU K-12 › Release",
+  release: { n: 5, title: "Release: a numbered record of the whole KB", url: "kb-curation › TTU K-12 › Release",
     render: (t) => {
       const click = cue("release", "click") + 0.5, rb = box("rel.button");
       return <Screen t={t} shots={[{ src: "release.png" }, { src: "release-done.png", at: click + 0.15 }]}
-        keys={[{ t: cue("release", "next") - 0.5, box: box("rel.next", 20), zoom: 1.6 }, { t: cue("release", "history") - 0.5, box: box("rel.history", 30), zoom: 1.6 }, { t: cue("release", "filter") - 0.2, box: null }]}
+        keys={[{ t: cue("release", "next") - 0.5, box: box("rel.next", 20), zoom: 1.5 }, { t: cue("release", "history") - 0.5, box: box("rel.history", 30), zoom: 1.5 }]}
         rings={[{ b: box("rel.next", 2), from: cue("release", "next"), to: click, spot: false },
-                { b: box("rel.history", 2), from: cue("release", "history"), to: cue("release", "filter") - 0.2, label: "Numbered versions" }]}
-        cursor={{ t0: cue("release", "click") - 0.7, t1: click - 0.1, click, from: [1000, 700], to: [rb.x + rb.w / 2, rb.y + rb.h / 2] }}>
-        <FilterCard t={t - cue("release", "filter")} />
+                { b: box("rel.history", 2), from: cue("release", "history"), to: 99, label: "Every version is kept" }]}
+        cursor={{ t0: cue("release", "click") - 0.7, t1: click - 0.1, click, from: [1000, 700], to: [rb.x + rb.w / 2, rb.y + rb.h / 2] }} />;
+    } },
+  chatbot: { n: 6, title: "The chatbot has its own knowledge base", url: "kb-curation › TTU K-12 › Chatbot",
+    render: (t) => {
+      const rev = cue("chatbot", "review") - 0.4, ent = cue("chatbot", "approve") - 0.5, bottom = ent + 1.6, click = bottom + 1.0, ab = box("cbe.approve");
+      return <Screen t={t} shots={[{ src: "chatbot.png" }, { src: "chatbot-review.png", at: rev }, { src: "chatbot-entry.png", at: ent }, { src: "chatbot-entry-bottom.png", at: bottom }, { src: "chatbot-entry-done.png", at: click + 0.15 }]}
+        keys={[{ t: cue("chatbot", "kb") - 0.3, box: rect(276, 170, 1292, 300), zoom: 1.25 }, { t: rev, box: box("cbr.row", 70), zoom: 1.35 }, { t: ent, box: box("cbe.diff", 50), zoom: 1.5, d: 0.6 },
+               { t: bottom, box: rect(780, 740, 500, 150), zoom: 1.6, d: 0.6 }, { t: click + 0.4, box: null, d: 0.7 }]}
+        rings={[{ b: box("cb.follow", 2), from: cue("chatbot", "follows"), to: rev, label: "Each entry follows an article" },
+                { b: box("cbr.row", 0), from: rev + 0.4, to: ent, label: "Waiting for a person" },
+                { b: box("cbe.diff", 4), from: ent + 0.4, to: bottom, label: "The same change, for the chatbot" }]}
+        cursor={{ t0: bottom + 0.2, t1: click - 0.1, click, from: [900, 780], to: [ab.x + ab.w / 2, ab.y + ab.h / 2] }} />;
+    } },
+  publish: { n: 7, title: "Publish: what the live chatbot answers from", url: "kb-curation › TTU K-12 › Chatbot › Publish",
+    render: (t) => {
+      const click = 2.3, pb = box("cbp.button"), live = cue("publish", "live"), off = cue("publish", "off");
+      return <Screen t={t} shots={[{ src: "chatbot-publish.png" }, { src: "chatbot-publish-done.png", at: click + 0.15 }]}
+        keys={[{ t: 0.6, box: rect(1100, 190, 380, 360), zoom: 1.5 }, { t: cue("publish", "switch") - 0.7, box: box("cbp.banner", 30), zoom: 1.4 }, { t: live - 0.2, box: null, d: 0.7 }, { t: off - 0.5, box: box("cbp.banner", 30), zoom: 1.4 }]}
+        rings={[{ b: box("cbp.switch", 8), from: cue("publish", "switch"), to: live - 0.2, label: "The switch" },
+                { b: box("cbp.switch", 8), from: off, to: 99, label: "Off: back to its Word document" }]}
+        cursor={{ t0: 1.2, t1: click - 0.1, click, from: [1000, 640], to: [pb.x + pb.w / 2, pb.y + pb.h / 2] }}>
+        <LiveCard t={t - live} out={off - 0.6 - live} />
       </Screen>;
     } },
   history: { n: null, title: "History and access", url: "kb-curation › TTU K-12 › History",
     render: (t) => <Screen t={t} shots={[{ src: "history.png" }, { src: "users.png", at: cue("history", "users") - 0.3 }]}
-      keys={[{ t: cue("history", "list") - 0.6, box: box("hist.list", 40), zoom: 1.6 }, { t: cue("history", "users") - 0.4, box: box("users.table", 40), zoom: 1.5 }]}
-      rings={[{ b: box("hist.list", 2), from: cue("history", "list"), to: cue("history", "users") - 0.4, label: "Who decided, and when" },
-              { b: box("users.table", 2), from: cue("history", "users") + 0.4, to: 99, label: "Admins choose who opens each KB" }]} /> },
+      keys={[{ t: cue("history", "list") - 0.6, box: rect(394, 110, 1056, 520), zoom: 1.3 }, { t: cue("history", "users") - 0.4, box: rect(394, 110, 1056, 420), zoom: 1.3 }]}
+      rings={[{ b: rect(394, 190, 1056, 330), from: cue("history", "list"), to: cue("history", "users") - 0.4, label: "Who decided, and when" },
+              { b: rect(394, 130, 1056, 300), from: cue("history", "users") + 0.4, to: 99, label: "Admins choose who opens each KB" }]} /> },
 };
 
 function AiCard({ t }) {
@@ -183,31 +210,26 @@ function AiCard({ t }) {
   );
 }
 
-function FilterCard({ t }) {
+function LiveCard({ t, out }) {
   if (t < 0) return null;
-  const o = appear(t, 0, 0.5);
-  const rows = [["Refund policy", ["Published"], true], ["District partnership FAQ", ["Published", "Internal only"], false], ["Blackboard login", ["Retired"], false], ["Office hours and contact", ["Published"], true]];
-  const tone = { Published: ["#ecfdf5", "#047857"], "Internal only": ["#f5f3ff", "#6d28d9"], Retired: ["#f5f5f4", "#57534e"] };
+  const o = appear(t, 0, 0.5) * (1 - appear(t, out, 0.4));
+  if (o <= 0) return null;
+  const Box = ({ title, sub, dark, at }) => (
+    <div style={{ width: 400, background: dark ? INK : "#fff", color: dark ? "#fff" : INK, borderRadius: 20, padding: 28, opacity: appear(t, at), transform: `translateY(${(1 - appear(t, at)) * 18}px)`,
+      boxShadow: "0 20px 50px rgba(0,0,0,.12), 0 0 0 1px rgba(0,0,0,.06)" }}>
+      <div style={{ font: `650 26px ${FONT}`, marginBottom: 8 }}>{title}</div>
+      <div style={{ font: `400 20px ${FONT}`, color: dark ? "#d4d4d4" : MUTED, lineHeight: 1.45 }}>{sub}</div>
+    </div>
+  );
   return (
-    <div style={{ position: "absolute", inset: 0, background: `rgba(250,250,249,${0.92 * o})`, display: "grid", placeItems: "center" }}>
-      <div style={{ display: "flex", alignItems: "center", gap: 40, opacity: o, transform: `scale(${0.96 + 0.04 * o})` }}>
-        <div style={{ width: 620, background: "#fff", borderRadius: 20, padding: 26, boxShadow: "0 20px 50px rgba(0,0,0,.12), 0 0 0 1px rgba(0,0,0,.06)" }}>
-          <div style={{ font: `650 22px ${FONT}`, color: INK, marginBottom: 16 }}>Release v2 · every article labeled</div>
-          {rows.map(([title, labels, keep], i) => {
-            const dim = interpolate(t, [3.2, 3.8], [1, keep ? 1 : 0.28], { extrapolateLeft: "clamp", extrapolateRight: "clamp" });
-            return (
-              <div key={title} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "14px 4px", borderTop: i ? `1px solid ${LINE}` : "none", opacity: appear(t, 0.3 + i * 0.25) * dim }}>
-                <span style={{ font: `500 21px ${FONT}`, color: INK }}>{title}</span>
-                <span style={{ display: "flex", gap: 8 }}>{labels.map((l) => <Chip key={l} bg={tone[l][0]} fg={tone[l][1]} style={{ fontSize: 16, padding: "5px 12px" }}>{l}</Chip>)}</span>
-              </div>
-            );
-          })}
+    <div style={{ position: "absolute", inset: 0, background: `rgba(250,250,249,${0.93 * o})`, display: "grid", placeItems: "center" }}>
+      <div style={{ opacity: o, display: "flex", flexDirection: "column", alignItems: "center", gap: 26 }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 36 }}>
+          <Box title="Chatbot KB · version 5" sub="Approved by a person, then published." at={0.2} />
+          <svg width="90" height="40" style={{ opacity: appear(t, 0.7) }}><path d="M4 20 H78 M62 6 L80 20 L62 34" stroke={INK} strokeWidth="4" fill="none" strokeLinecap="round" strokeLinejoin="round" /></svg>
+          <Box title="Live chatbot" sub="Picks up the new version at its next check." dark at={0.9} />
         </div>
-        <svg width="90" height="40" style={{ opacity: appear(t, 2.4) }}><path d="M4 20 H78 M62 6 L80 20 L62 34" stroke={INK} strokeWidth="4" fill="none" strokeLinecap="round" strokeLinejoin="round" /></svg>
-        <div style={{ width: 380, background: INK, color: "#fff", borderRadius: 20, padding: 28, opacity: appear(t, 2.6), transform: `translateX(${(1 - appear(t, 2.6)) * 20}px)` }}>
-          <div style={{ font: `650 24px ${FONT}`, marginBottom: 10 }}>Chatbot for students and parents</div>
-          <div style={{ font: `400 19px ${FONT}`, color: "#d4d4d4", lineHeight: 1.45 }}>Uses <b style={{ color: "#fff" }}>Published</b> articles<br />without <b style={{ color: "#fff" }}>Internal only</b>.</div>
-        </div>
+        <Chip bg="#ecfdf5" fg="#047857" style={{ opacity: appear(t, 1.5) }}>Within about 30 minutes</Chip>
       </div>
     </div>
   );
@@ -216,39 +238,41 @@ function FilterCard({ t }) {
 // ── intro and outro ──────────────────────────────────────────────────────────────────────
 function Node({ title, sub, icon, o, highlight }) {
   return (
-    <div style={{ width: 360, padding: "30px 28px", borderRadius: 22, background: highlight ? INK : "#fff", color: highlight ? "#fff" : INK, opacity: o, transform: `translateY(${(1 - o) * 24}px)`,
+    <div style={{ width: 318, padding: "28px 24px", borderRadius: 22, background: highlight ? INK : "#fff", color: highlight ? "#fff" : INK, opacity: o, transform: `translateY(${(1 - o) * 24}px)`,
       boxShadow: "0 20px 50px rgba(0,0,0,.10), 0 0 0 1px rgba(0,0,0,.07)" }}>
-      <div style={{ font: `700 34px ${FONT}`, marginBottom: 8 }}>{icon}</div>
-      <div style={{ font: `650 30px ${FONT}`, letterSpacing: -0.4 }}>{title}</div>
-      <div style={{ font: `400 20px ${FONT}`, color: highlight ? "#d4d4d4" : MUTED, marginTop: 6 }}>{sub}</div>
+      <div style={{ font: `700 32px ${FONT}`, marginBottom: 8 }}>{icon}</div>
+      <div style={{ font: `650 29px ${FONT}`, letterSpacing: -0.4 }}>{title}</div>
+      <div style={{ font: `400 19px ${FONT}`, color: highlight ? "#d4d4d4" : MUTED, marginTop: 6, lineHeight: 1.35 }}>{sub}</div>
     </div>
   );
 }
-const Arrow = ({ o }) => <svg width="110" height="40" style={{ opacity: o }}><path d={`M6 20 H${6 + 90 * o} M84 6 L100 20 L84 34`} stroke="#a3a3a3" strokeWidth="4" fill="none" strokeLinecap="round" strokeLinejoin="round" /></svg>;
+const Arrow = ({ o }) => <svg width="84" height="40" style={{ opacity: o, flexShrink: 0 }}><path d={`M6 20 H${6 + 64 * o} M58 6 L74 20 L58 34`} stroke="#a3a3a3" strokeWidth="4" fill="none" strokeLinecap="round" strokeLinejoin="round" /></svg>;
 
 function Intro({ t }) {
   const title = fade(t, 0, cue("intro", "person") + 0.2, 0.5);
   const d = (x) => appear(t, x, 0.6);
-  const diagramIn = cue("intro", "person");
+  const diagramIn = cue("intro", "person"), kbc = cue("intro", "kbc"), bot = cue("intro", "bot");
   return (
     <AbsoluteFill style={{ alignItems: "center", justifyContent: "center" }}>
       <div style={{ position: "absolute", textAlign: "center", opacity: title, transform: `scale(${0.96 + 0.04 * appear(t, 0, 0.8)})` }}>
         <div style={{ font: `750 120px ${FONT}`, letterSpacing: -4, color: INK }}>KB Curation</div>
         <div style={{ font: `400 34px ${FONT}`, color: MUTED, marginTop: 10, opacity: appear(t, 1.6) }}>Accurate answers for our chatbots, approved by a person.</div>
       </div>
-      <div style={{ display: "flex", alignItems: "center", gap: 18, opacity: appear(t, diagramIn + 0.2) }}>
+      <div style={{ display: "flex", alignItems: "stretch", gap: 12, opacity: appear(t, diagramIn + 0.2) }}>
         <Node icon="▤" title="ServiceNow" sub="Help articles" o={d(diagramIn + 0.3)} />
-        <Arrow o={d(diagramIn + 0.9)} />
-        <Node icon="✓" title="KB Curation" sub="A person approves every change" o={d(diagramIn + 1.2)} highlight />
-        <Arrow o={d(cue("intro", "bot") - 0.3)} />
-        <Node icon="◉" title="Chatbot" sub="K-12 and TTU Online" o={d(cue("intro", "bot"))} />
+        <div style={{ display: "grid", placeItems: "center" }}><Arrow o={d(diagramIn + 0.8)} /></div>
+        <Node icon="✓" title="KB Curation" sub="A person approves every change" o={d(diagramIn + 1.1)} highlight />
+        <div style={{ display: "grid", placeItems: "center" }}><Arrow o={d(kbc + 0.5)} /></div>
+        <Node icon="✎" title="Chatbot KB" sub="Entries for students and parents" o={d(kbc + 0.8)} />
+        <div style={{ display: "grid", placeItems: "center" }}><Arrow o={d(bot - 0.3)} /></div>
+        <Node icon="◉" title="Live chatbot" sub="K-12 and TTU Online" o={d(bot)} />
       </div>
     </AbsoluteFill>
   );
 }
 
 function Outro({ t }) {
-  const steps = ["Import", "Watch", "Suggest", "Review", "Release"];
+  const steps = ["Import", "Watch", "Suggest", "Review", "Release", "Publish"];
   const end = cue("outro", "end");
   return (
     <AbsoluteFill style={{ alignItems: "center", justifyContent: "center", flexDirection: "column", gap: 60 }}>
@@ -258,8 +282,8 @@ function Outro({ t }) {
           const on = s === "Review";
           return (
             <React.Fragment key={s}>
-              {i > 0 && <div style={{ width: 40, height: 4, borderRadius: 2, background: "#d4d4d4", opacity: o }} />}
-              <div style={{ padding: "18px 30px", borderRadius: 999, background: on ? INK : "#fff", color: on ? "#fff" : INK, font: `650 34px ${FONT}`, opacity: o, transform: `scale(${0.85 + 0.15 * o})`,
+              {i > 0 && <div style={{ width: 30, height: 4, borderRadius: 2, background: "#d4d4d4", opacity: o }} />}
+              <div style={{ padding: "17px 28px", borderRadius: 999, background: on ? INK : "#fff", color: on ? "#fff" : INK, font: `650 32px ${FONT}`, opacity: o, transform: `scale(${0.85 + 0.15 * o})`,
                 boxShadow: "0 12px 30px rgba(0,0,0,.08), 0 0 0 1px rgba(0,0,0,.07)" }}>{s}</div>
             </React.Fragment>
           );
@@ -277,7 +301,7 @@ function Outro({ t }) {
 function Tour() {
   const frame = useCurrentFrame();
   const T = sec(frame);
-  const winStart = S.import.from, winEnd = S.outro.from;
+  const winStart = S.home.from, winEnd = S.outro.from;
   const winO = fade(T, winStart - 0.1, winEnd + 0.3, 0.55);
   const lift = (1 - appear(T, winStart - 0.1, 0.7)) * 40;
   const active = TL.scenes.find((s) => T >= s.from && T < s.from + s.dur) || TL.scenes[TL.scenes.length - 1];

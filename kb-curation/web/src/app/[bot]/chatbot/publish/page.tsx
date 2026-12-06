@@ -104,7 +104,7 @@ export default function ChatbotPublishPage() {
                   <div key={v.id} className="flex items-center gap-4 px-5 py-3.5">
                     <span className={cn("flex size-9 shrink-0 items-center justify-center rounded-full text-xs font-semibold", i === 0 ? "bg-ink text-white" : "bg-neutral-100 text-neutral-600")}>v{v.number}</span>
                     <div className="min-w-0 flex-1">
-                      <p className="flex items-center gap-2 truncate text-[13px] font-medium">{v.note || `Version ${v.number}`} {i === 0 && <Badge tone="green" dot>Latest</Badge>}</p>
+                      <p className="flex items-center gap-2 text-[13px] font-medium"><span className="truncate">{v.note || `Version ${v.number}`}</span>{i === 0 && <Badge tone="green" dot className="shrink-0">Latest</Badge>}</p>
                       <p className="text-xs text-muted">{dateTime(v.created_at)} · {v.created_by} · {v.stats.total ?? 0} entries</p>
                     </div>
                     <div className="flex shrink-0 gap-1.5 text-xs">
