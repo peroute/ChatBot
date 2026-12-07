@@ -36,6 +36,9 @@ def seed() -> None:
                 ("ttu-online", "TTU Online", "Texas Tech Online chatbot for prospective and current online students", "https://www.depts.ttu.edu/online/"),
             ):
                 create_chatbot(db, key, name, desc, [url])
+            lms = create_chatbot(db, "lms", "Learning Management System", "Canvas and Blackboard help for students and instructors", [])
+            lms.direct_feed = True                        # its chatbot reads the release itself
+            db.commit()
         add_default_excludes(db)
     finally:
         db.close()
@@ -82,6 +85,7 @@ async def lifespan(_: FastAPI):
         con.exec_driver_sql("ALTER TABLE pages ADD COLUMN IF NOT EXISTS verified_hash VARCHAR(64)")
         con.exec_driver_sql("ALTER TABLE pages ADD COLUMN IF NOT EXISTS keep BOOLEAN DEFAULT false")
         con.exec_driver_sql("ALTER TABLE chatbots ADD COLUMN IF NOT EXISTS scope_threshold DOUBLE PRECISION")
+        con.exec_driver_sql("ALTER TABLE chatbots ADD COLUMN IF NOT EXISTS direct_feed BOOLEAN DEFAULT false")
         con.exec_driver_sql("ALTER TABLE entries ADD COLUMN IF NOT EXISTS scope_topic_id INTEGER")
         con.exec_driver_sql("ALTER TABLE entries ADD COLUMN IF NOT EXISTS scope_score DOUBLE PRECISION")
         con.exec_driver_sql("ALTER TABLE entries ADD COLUMN IF NOT EXISTS in_scope BOOLEAN")
@@ -238,6 +242,8 @@ class ChatbotIn(BaseModel):
     name: str
     description: str = ""
     urls: list[str] = []
+    key: str = ""                 # short name used in addresses; made from the name when empty
+    direct_feed: bool = False     # the live chatbot reads the latest release itself (no separate chatbot KB)
 
 
 @api.get("/api/chatbots")
@@ -251,16 +257,17 @@ def chatbots(user: User = Depends(current_user), db: Session = Depends(get_db)):
         sn_waiting = db.scalar(select(func.count()).select_from(SnArticle).where(SnArticle.chatbot_id == b.id, servicenow.todo_clause(),
                                                                                   article_in(cats)))
         out.append({"id": b.id, "key": b.key, "name": b.name, "description": b.description, "waiting": waiting, "sn_waiting": sn_waiting,
-                    "cb_waiting": chatbot_kb.waiting(db, b.id) if cats is None else 0,
+                    "direct_feed": bool(b.direct_feed),
+                    "cb_waiting": chatbot_kb.waiting(db, b.id) if cats is None and not b.direct_feed else 0,
                     # the two "saved but not sent out yet" buckets, for the menu badges
                     "sn_unreleased": servicenow.unreleased(db, b) if user.is_admin else 0,
-                    "cb_unpublished": chatbot_kb.unpublished(db, b) if cats is None else 0})
+                    "cb_unpublished": chatbot_kb.unpublished(db, b) if cats is None and not b.direct_feed else 0})
     return out
 
 
 @api.post("/api/chatbots")
 def add_chatbot(b: ChatbotIn, _: User = Depends(require_admin), db: Session = Depends(get_db)):
-    key = re.sub(r"[^a-z0-9]+", "-", b.name.lower()).strip("-")[:40]
+    key = re.sub(r"[^a-z0-9]+", "-", (b.key or b.name).lower()).strip("-")[:40]
     if not key:
         raise HTTPException(400, "Give the chatbot a name.")
     if db.scalar(select(Chatbot).where(Chatbot.key == key)):
@@ -269,7 +276,10 @@ def add_chatbot(b: ChatbotIn, _: User = Depends(require_admin), db: Session = De
     if bad:
         raise HTTPException(400, f"Not a valid URL: {bad[0]}")
     bot = create_chatbot(db, key, b.name.strip(), b.description.strip(), [u for u in b.urls if u.strip()])
-    return {"key": bot.key, "name": bot.name}
+    if b.direct_feed:
+        bot.direct_feed = True
+        db.commit()
+    return {"key": bot.key, "name": bot.name, "direct_feed": bool(bot.direct_feed)}
 
 
 @api.get("/api/chatbots/{key}/overview")

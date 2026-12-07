@@ -24,10 +24,11 @@ from . import publish as web_publish, sn_ai
 from .config import CHATBOT_FEED_TOKEN, KB_DOC_WATCH_MINUTES, kb_doc_url
 from .db import SessionLocal
 from .cb_docx import parse
-from .models import Activity, CbCategory, CbEntry, CbEntryEvent, CbSource, CbVersion, Chatbot, SnArticle, SnCategory, now
+from .models import Activity, CbCategory, CbEntry, CbEntryEvent, CbSource, CbVersion, Chatbot, SnArticle, SnCategory, SnVersion, now
 
 LIVE_ARTICLE = ("published", "pending_retirement")       # an article students can see today
 INTERNAL = "Internal only"
+DIRECT_STATES = ("Published", "Pending retirement")   # release labels a direct chatbot may answer from (still published)
 IN_KB = ("live",)                                         # entry states that are part of the chatbot KB
 OTHER = "Other (from the chatbot document)"
 UNFILED = "No category"
@@ -297,6 +298,8 @@ def article_changed(db: Session, a: SnArticle, actor: str = "KB Curation", allow
     """Call after an article's published text or state changed. Proposes the matching change for the chatbot KB:
     an update to the entries that follow it, a new entry when none does, a removal when it was retired."""
     bot = db.get(Chatbot, a.chatbot_id)
+    if bot.direct_feed:                                       # no chatbot KB of its own: the release is what the chatbot reads
+        return []
     entries = list(db.scalars(select(CbEntry).where(CbEntry.sn_article_id == a.id).order_by(CbEntry.id)))
     touched: list[CbEntry] = []
     if a.status == "retired":
@@ -604,9 +607,38 @@ def check_document(db: Session, bot: Chatbot, actor: str = "Chatbot document", f
     return out
 
 
+# ── a chatbot that reads the knowledge base itself (Chatbot.direct_feed) ──────────────────────────────────────────
+
+def direct_items(v: SnVersion | None) -> list[dict]:
+    """What the live chatbot gets from a release: every article students may see (Published or Pending retirement,
+    and not Internal only), text only, in release order."""
+    out = []
+    for it in (v.items if v else []):
+        labels = it.get("labels") or []
+        if not labels or labels[0] not in DIRECT_STATES or INTERNAL in labels:
+            continue
+        text = "\n".join(ln for ln in (it.get("content") or "").split("\n") if not IMG.match(ln.strip())).strip()
+        if text:
+            out.append({"entry_id": it["entry_id"], "title": (it.get("title") or "Untitled").strip(), "content": text, "position": len(out)})
+    return out
+
+
+def direct_document(v: SnVersion) -> bytes:
+    """A release as the Word document the chatbot reads: one block per article, opened by the same
+    "If asked questions about …" line the other chatbots' documents use."""
+    from .cb_docx import build
+    return build(direct_items(v))
+
+
 def source_state(db: Session, bot: Chatbot) -> dict:
     src = db.get(CbSource, bot.id)
-    return {"configured": bool(kb_doc_url(bot.key)), "watch_minutes": KB_DOC_WATCH_MINUTES, "checked_at": src.checked_at if src else None,
+    if bot.direct_feed:
+        from . import servicenow
+        v = servicenow.latest(db, bot)
+        return {"configured": False, "watch_minutes": 0, "checked_at": None, "changed_at": None, "error": None,
+                "feed_on": bool(src and src.feed_on), "feed_ready": bool(CHATBOT_FEED_TOKEN), "direct": True,
+                "version": v.number if v else None, "entries": len(direct_items(v))}
+    return {"direct": False, "configured": bool(kb_doc_url(bot.key)), "watch_minutes": KB_DOC_WATCH_MINUTES, "checked_at": src.checked_at if src else None,
             "changed_at": src.changed_at if src else None, "error": src.error if src else None, "feed_on": bool(src and src.feed_on),
             "feed_ready": bool(CHATBOT_FEED_TOKEN)}
 
@@ -616,13 +648,19 @@ def set_feed(db: Session, bot: Chatbot, on: bool, actor: str) -> dict:
     Word document as before."""
     if on and not CHATBOT_FEED_TOKEN:
         raise CbError("The feed is not set up on this server yet (CHATBOT_FEED_TOKEN).")
-    if on and latest(db, bot) is None:
+    if bot.direct_feed:
+        from . import servicenow
+        if on and servicenow.latest(db, bot) is None:
+            raise CbError("Release a version first.")
+    elif on and latest(db, bot) is None:
         raise CbError("Publish a chatbot KB version first.")
     src = db.get(CbSource, bot.id) or CbSource(chatbot_id=bot.id)
     db.add(src)
     if bool(src.feed_on) != on:
         src.feed_on = on
-        record(db, bot.id, "feed", actor, "Switched the live chatbot to the KB Curation chatbot KB" if on else
+        record(db, bot.id, "feed", actor, ("Turned the live chatbot on: it answers from the latest release" if on else
+               "Turned the live chatbot's feed off: it keeps what it has and stops taking new releases") if bot.direct_feed else
+               "Switched the live chatbot to the KB Curation chatbot KB" if on else
                "Switched the live chatbot back to its own Word document", on=on)
     db.commit()
     return source_state(db, bot)

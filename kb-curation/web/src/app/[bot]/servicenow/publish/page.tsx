@@ -1,5 +1,5 @@
 "use client";
-import { AlertTriangle, CheckCircle2, Rocket } from "lucide-react";
+import { AlertTriangle, CheckCircle2, Info, Rocket } from "lucide-react";
 import Link from "next/link";
 import { useState } from "react";
 import { api, useApi, type Change } from "@/lib/api";
@@ -11,6 +11,7 @@ import { cn, dateTime, plural } from "@/lib/utils";
 
 type Draft = { base_version: number | null; next_version: number; changes: Change[]; counts: { added: number; modified: number; removed: number }; total: number; waiting_review: number };
 type Kind = "all" | "added" | "modified" | "removed";
+type Feed = { direct: boolean; feed_on: boolean; feed_ready: boolean; version: number | null; entries: number; is_admin: boolean };
 
 export default function SnPublishPage() {
   const bot = useBot();
@@ -22,6 +23,21 @@ export default function SnPublishPage() {
   const [kind, setKind] = useState<Kind>("all");
   const [limit, setLimit] = useState(40);
   const d = draft.data;
+  const feed = useApi<Feed>(`/api/chatbots/${bot}/chatbot/feed`);
+  const f = feed.data?.direct ? feed.data : null;        // only a chatbot that reads the release itself has its switch here
+  const [switching, setSwitching] = useState(false);
+  const toggle = async () => {
+    if (!f) return;
+    const on = !f.feed_on;
+    if (!window.confirm(on ? "Turn this on? The live chatbot will answer from the latest release, and take each new release at its next check."
+      : "Turn this off? The live chatbot keeps what it has now and stops taking new releases.")) return;
+    setSwitching(true);
+    try {
+      await api(`/api/chatbots/${bot}/chatbot/feed`, { method: "PUT", body: { on } });
+      toast(on ? "On. The chatbot picks up the latest release at its next check." : "Off. The chatbot keeps what it has.");
+      feed.reload();
+    } catch (e) { toast((e as Error).message, true); } finally { setSwitching(false); }
+  };
 
   const publish = async () => {
     setBusy(true);
@@ -31,6 +47,7 @@ export default function SnPublishPage() {
       setNote("");
       draft.reload();
       versions.reload();
+      feed.reload();
     } catch (e) { toast((e as Error).message, true); } finally { setBusy(false); }
   };
   const summary = d ? [[d.counts.added, "new"], [d.counts.modified, "changed"], [d.counts.removed, "removed"]].filter(([n]) => n).map(([n, w]) => `${n} ${w}`).join(", ") : "";
@@ -38,7 +55,29 @@ export default function SnPublishPage() {
 
   return (
     <Page>
-      <PageHeader title="Release a version" description="Saves the whole knowledge base as a numbered version, with every article labeled." />
+      <PageHeader title="Release a version" description={f ? "Saves the whole knowledge base as a numbered version. The live chatbot answers from the latest one."
+        : "Saves the whole knowledge base as a numbered version, with every article labeled."} />
+      {f && (
+        <div className={cn("mb-5 flex flex-wrap items-center gap-x-4 gap-y-2 rounded-xl border px-4 py-3 text-[13px]", f.feed_on ? "border-emerald-300 bg-emerald-50 text-emerald-950" : "border-blue-200 bg-blue-50 text-blue-900")}>
+          <Info className="size-4 shrink-0" />
+          <p className="min-w-0 flex-1">
+            <b>{f.feed_on ? "The live chatbot answers from the latest release." : "The live chatbot is not taking releases."}</b>{" "}
+            {f.version ? `Release ${f.version} gives it ${f.entries.toLocaleString()} articles: everything published that isn't Internal only. ` : "Nothing is released yet. "}
+            {f.feed_on ? "Each new release reaches it at its next check (within about 30 minutes)."
+              : f.feed_ready ? "It keeps what it has until the switch is turned on." : "The connection to the live chatbot is not set up on this server yet."}
+          </p>
+          {f.is_admin && f.feed_ready && (
+            <label className="flex shrink-0 cursor-pointer items-center gap-2 font-medium">
+              <span>Chatbot uses this knowledge base</span>
+              <button type="button" role="switch" aria-checked={f.feed_on} disabled={switching} onClick={toggle}
+                className={cn("relative h-6 w-11 rounded-full transition-colors disabled:opacity-50", f.feed_on ? "bg-emerald-600" : "bg-neutral-300")}>
+                <span className={cn("absolute top-0.5 size-5 rounded-full bg-white shadow transition-all", f.feed_on ? "left-[22px]" : "left-0.5")} />
+              </button>
+              <span className="w-6">{f.feed_on ? "On" : "Off"}</span>
+            </label>
+          )}
+        </div>
+      )}
       {draft.error && <ErrorNote>{draft.error}</ErrorNote>}
       {!d ? (!draft.error && <Loading />) : (
         <div className="grid grid-cols-[1fr_320px] items-start gap-6">

@@ -82,4 +82,49 @@ AGENTS: dict[str, dict] = {
             "When relevant, use this TTU K-12 contact information: phone 1-800-692-6877 and email ttuk12@ttu.edu."
         ),
     },
+    # Canvas and Blackboard help. Its knowledge base is not a Word document: it comes from KB Curation, where
+    # the chatbot "lms" reads the latest release itself (see main.py, KB Curation switch). No kb_url on purpose.
+    "lms": {
+        "collection": "lms",
+        "display_name": "Learning Management System",
+        "description": "Canvas and Blackboard help for Texas Tech students and instructors.",
+        "kb_folder": os.path.join(BASE_DIR, "kb", "lms"),
+        "kb_url": os.getenv("KB_URL_LMS", ""),
+        # Several hundred long how-to articles: far too much to hand to the model whole on every question,
+        # so this agent always answers from retrieved passages, whatever FULL_KB_CONTEXT_MODE says.
+        "full_kb_context": False,
+        # Instead it gets the complete articles its retrieved passages come from (see main._expand_to_articles).
+        "article_context": True,
+        "greeting": (
+            "Hello! I can help you use Canvas and Blackboard: assignments, discussions, quizzes, grades, "
+            "SpeedGrader, rubrics, and course setup. What would you like to do?"
+        ),
+        # No routing terms on purpose: K-12 and TTU Online students also ask about Canvas, and those
+        # assistants must keep answering them instead of sending people here.
+        "routing_terms": [],
+        "scope_terms": [
+            r"\bcanvas\b", r"\braidercanvas\b", r"\bblackboard\b", r"\blms\b", r"\bcourses?\b", r"\bmodules?\b",
+            r"\bassignments?\b", r"\bdiscussions?\b", r"\bquiz(?:zes)?\b", r"\bnew quizzes\b", r"\bgradebook\b",
+            r"\bgrades?\b", r"\bgrading\b", r"\bspeedgrader\b", r"\brubrics?\b", r"\banalytics\b", r"\bturnitin\b",
+            r"\brespondus\b", r"\bcourse copy\b", r"\bcross-?list", r"\bpeer reviews?\b", r"\bsubmissions?\b",
+            r"\bannouncements?\b", r"\bsyllabus\b", r"\binstructors?\b", r"\bstudents?\b", r"\bdue dates?\b",
+            r"\bdevelopment shell\b", r"\bcourseware\b",
+        ],
+        "contact": {},
+        "guardrails": (
+            "You are the Learning Management System assistant for Texas Tech. You help students and instructors "
+            "use Canvas (RaiderCanvas) and Blackboard: courses, assignments, discussions, quizzes, the gradebook, "
+            "SpeedGrader, rubrics, analytics, course copy and related tools. "
+            "Only answer questions about using these learning management systems. "
+            "Use the full conversation history to resolve follow-up references before deciding scope. "
+            "Many articles are written for one role. When the steps differ for students and instructors, say which "
+            "role the steps are for, and ask which one the person is if it is unclear and it matters. "
+            "Give steps in order, as the knowledge base gives them. "
+            "Only if the topic is genuinely unrelated to Canvas or Blackboard and cannot be understood from the "
+            "conversation history, politely say that is outside your scope. Questions about admissions, tuition, "
+            "degree programs or K-12 enrollment belong to the TTU Online and TTU K-12 assistants. "
+            "Never call a reference to an earlier assistant response out of scope. "
+            "Only give contact details that appear in the knowledge base."
+        ),
+    },
 }

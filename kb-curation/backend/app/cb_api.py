@@ -9,7 +9,7 @@ from pydantic import BaseModel
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from . import chatbot_kb as cb, docgen
+from . import chatbot_kb as cb, docgen, servicenow as sn
 from .cb_docx import DocError
 from .config import CHATBOT_FEED_TOKEN
 from .db import get_db
@@ -420,6 +420,12 @@ class FeedIn(BaseModel):
     on: bool
 
 
+@router.get("/api/chatbots/{key}/chatbot/feed")
+def feed_state(bot: Chatbot = Depends(get_bot), user: User = Depends(current_user), db: Session = Depends(get_db)):
+    """The switch as the Release page shows it for a chatbot that reads the knowledge base itself."""
+    return {**cb.source_state(db, bot), "is_admin": bool(user.is_admin)}
+
+
 @router.put("/api/chatbots/{key}/chatbot/feed")
 def switch_feed(b: FeedIn, bot: Chatbot = Depends(admin_bot), who: str = Depends(actor), db: Session = Depends(get_db)):
     return guard(cb.set_feed, db, bot, b.on, who)
@@ -434,11 +440,13 @@ def feed_auth(x_feed_token: str | None = Header(default=None)) -> None:
         raise HTTPException(403, "Wrong feed token.")
 
 
-def _feed_state(db: Session, key: str) -> tuple[Chatbot, CbVersion | None, CbSource | None]:
+def _feed_state(db: Session, key: str):
+    """(chatbot, the version the chatbot should read, its switch row). For a direct chatbot the version is the latest
+    release; otherwise the latest published chatbot KB version."""
     bot = db.scalar(select(Chatbot).where(Chatbot.key == key))
     if not bot:
         raise HTTPException(404, "Chatbot not found")
-    return bot, cb.latest(db, bot), db.get(CbSource, bot.id)
+    return bot, (sn.latest(db, bot) if bot.direct_feed else cb.latest(db, bot)), db.get(CbSource, bot.id)
 
 
 @feed.get("/api/chatbot-feed/{key}", dependencies=[Depends(feed_auth)])
@@ -446,8 +454,9 @@ def feed_status(key: str, db: Session = Depends(get_db)):
     """What the chatbot asks before each check: is the switch on, and which version is current."""
     bot, v, src = _feed_state(db, key)
     on = bool(src and src.feed_on and v)
+    entries = len(cb.direct_items(v)) if bot.direct_feed else len(v.items) if v else 0
     return {"enabled": on, "version": v.number if v else None, "published_at": v.created_at if v else None,
-            "entries": len(v.items) if v else 0, "filename": (src.filename if src else None) or "document.docx"}
+            "entries": entries, "filename": (src.filename if src else None) or (f"{bot.key}-kb.docx" if bot.direct_feed else "document.docx")}
 
 
 @feed.get("/api/chatbot-feed/{key}/document", dependencies=[Depends(feed_auth)])
@@ -455,5 +464,5 @@ def feed_document(key: str, db: Session = Depends(get_db)):
     bot, v, src = _feed_state(db, key)
     if not (src and src.feed_on and v):
         raise HTTPException(409, "The switch is off for this chatbot.")
-    return Response(cb.chatbot_document(v), media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    return Response(cb.direct_document(v) if bot.direct_feed else cb.chatbot_document(v), media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
                     headers={"X-KB-Version": str(v.number)})

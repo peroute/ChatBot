@@ -18,7 +18,7 @@ type Home = {
   releases: { latest: { number: number; at: string; by: string; days: number } | null; unreleased: number } | null;
   categories: { name: string; articles: number }[];
   last_import: string | null;
-  chatbot: { entries: number; waiting: number; unpublished: number; version: { number: number; at: string; entries: number } | null;
+  chatbot: { direct?: boolean; entries: number; waiting: number; unpublished: number; version: { number: number; at: string; entries: number } | null;
     source: { configured: boolean; checked_at: string | null; changed_at: string | null; error: string | null; feed_on: boolean; feed_ready: boolean } } | null;
   recent: { id: number; summary: string; actor: string; at: string; area: string }[];
 };
@@ -107,9 +107,9 @@ function Body({ d, bot }: { d: Home; bot: string }) {
       sub={d.todo.total ? (d.todo.oldest[0] ? `Oldest has waited ${d.todo.oldest[0].days} ${d.todo.oldest[0].days === 1 ? "day" : "days"}` : "Waiting for a decision") : "Nothing is waiting for a decision"} />,
     d.releases && <Tile key="rel" href={`${sn}/publish`} icon={<Rocket className="size-4" />} label="Ready to release" value={d.releases.unreleased} accent={SERIES.blue}
       sub={d.releases.unreleased ? "Published here, not in a release yet" : d.releases.latest ? `Everything is in release ${d.releases.latest.number}` : "No release yet"} />,
-    cb && <Tile key="cbr" href={`/${bot}/chatbot/review`} icon={<MessagesSquare className="size-4" />} label="Chatbot review" value={cb.waiting} accent="#8e4ec6"
+    cb && !cb.direct && <Tile key="cbr" href={`/${bot}/chatbot/review`} icon={<MessagesSquare className="size-4" />} label="Chatbot review" value={cb.waiting} accent="#8e4ec6"
       sub={cb.waiting ? "Suggested changes to the chatbot KB" : "No suggested change is waiting"} />,
-    cb && <Tile key="cbp" href={`/${bot}/chatbot/publish`} icon={<Bot className="size-4" />} label="Chatbot KB to publish" value={cb.unpublished} accent={SERIES.orange}
+    cb && !cb.direct && <Tile key="cbp" href={`/${bot}/chatbot/publish`} icon={<Bot className="size-4" />} label="Chatbot KB to publish" value={cb.unpublished} accent={SERIES.orange}
       sub={cb.unpublished ? "Approved, not in a chatbot KB version yet" : cb.version ? `Everything is in version ${cb.version.number}` : "No version yet"} />,
   ].filter(Boolean);
 
@@ -127,8 +127,10 @@ function Body({ d, bot }: { d: Home; bot: string }) {
           {[
             ["Live articles", d.live.toLocaleString(), `of ${d.total.toLocaleString()} in all`],
             ["Latest release", d.releases?.latest ? `v${d.releases.latest.number}` : "—", d.releases?.latest ? ago(d.releases.latest.at) : "admins see releases"],
-            ["Chatbot KB", cb?.version ? `v${cb.version.number}` : "—", cb ? `${cb.entries.toLocaleString()} entries` : "for people with the whole KB"],
-            ["Live chatbot reads", cb ? (cb.source.feed_on ? "KB Curation" : "Word document") : "—", cb ? (cb.source.feed_on ? "the switch is on" : "the switch is off") : ""],
+            cb?.direct ? ["Chatbot answers from", cb.entries.toLocaleString(), "published articles in the release"]
+              : ["Chatbot KB", cb?.version ? `v${cb.version.number}` : "—", cb ? `${cb.entries.toLocaleString()} entries` : "for people with the whole KB"],
+            cb?.direct ? ["Live chatbot", cb.source.feed_on ? "On" : "Off", cb.source.feed_on ? "takes each new release" : "not taking releases"]
+              : ["Live chatbot reads", cb ? (cb.source.feed_on ? "KB Curation" : "Word document") : "—", cb ? (cb.source.feed_on ? "the switch is on" : "the switch is off") : ""],
           ].map(([k, v, s]) => (
             <div key={k}><dt className="text-xs text-white/60">{k}</dt><dd className="mt-0.5 text-xl font-semibold">{v}</dd><dd className="text-xs text-white/60">{s}</dd></div>
           ))}
@@ -152,9 +154,11 @@ function Body({ d, bot }: { d: Home; bot: string }) {
             lines={[d.todo.total ? `${d.todo.total} waiting in To do` : "To do is clear"]} />
           {d.releases && <Step href={`${sn}/publish`} icon={<Rocket className="size-4" />} tint="#1b64be" title="Release" big={d.releases.latest ? `Version ${d.releases.latest.number}` : "No release yet"}
             lines={[d.releases.latest ? `${ago(d.releases.latest.at)} by ${d.releases.latest.by}` : "", d.releases.unreleased ? `${d.releases.unreleased} not released yet` : "Nothing waiting"].filter(Boolean)} />}
-          {cb && <Step href={`/${bot}/chatbot`} icon={<FileText className="size-4" />} tint="#8e4ec6" title="Chatbot KB" big={cb.version ? `Version ${cb.version.number}` : "No version yet"}
+          {cb && !cb.direct && <Step href={`/${bot}/chatbot`} icon={<FileText className="size-4" />} tint="#8e4ec6" title="Chatbot KB" big={cb.version ? `Version ${cb.version.number}` : "No version yet"}
             lines={[`${cb.entries.toLocaleString()} entries`, cb.source.configured ? (cb.source.error ? <span className="font-medium text-red-700">Document check failed</span> : `Document checked ${ago(cb.source.checked_at)}`) : "Document watcher is off"]} />}
-          {cb && <Step href={d.is_admin ? `/${bot}/chatbot/publish` : undefined} icon={<Bot className="size-4" />} tint={cb.source.feed_on ? "#00a37a" : "#9aa1a9"} title="Live chatbot" last
+          {cb?.direct && <Step href={d.is_admin ? `${sn}/publish` : undefined} icon={<Bot className="size-4" />} tint={cb.source.feed_on ? "#00a37a" : "#9aa1a9"} title="Live chatbot" last
+            big={cb.source.feed_on ? "Reads the release" : "Not taking releases"} lines={[`${cb.entries.toLocaleString()} articles it may answer from`, cb.source.feed_on ? "Switch is on" : cb.source.feed_ready ? "Switch is off" : "Not connected on this server"]} />}
+          {cb && !cb.direct && <Step href={d.is_admin ? `/${bot}/chatbot/publish` : undefined} icon={<Bot className="size-4" />} tint={cb.source.feed_on ? "#00a37a" : "#9aa1a9"} title="Live chatbot" last
             big={cb.source.feed_on ? "Reads KB Curation" : "Reads its Word document"} lines={[cb.source.feed_on ? "Switch is on" : cb.source.feed_ready ? "Switch is off" : "Not connected on this server"]} />}
         </Card>
       </section>

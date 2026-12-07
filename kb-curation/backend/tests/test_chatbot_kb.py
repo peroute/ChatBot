@@ -309,3 +309,83 @@ def test_feed_for_the_live_chatbot(kb, env, monkeypatch) -> None:
         assert c.get("/api/chatbot-feed/k12", headers=h).json()["enabled"] is False
     finally:
         app.dependency_overrides.clear()
+
+
+def test_direct_chatbot_reads_the_release(kb, env, monkeypatch) -> None:
+    """A chatbot with direct_feed has no chatbot KB of its own: the feed serves the latest release, published
+    articles only, never Internal only, text only."""
+    from fastapi.testclient import TestClient
+
+    from app import cb_api, chatbot_kb
+    from app.cb_docx import parse
+    from app.db import get_db
+    from app.main import app
+    from app.models import CbEntry, Chatbot, SnArticle, User
+    from app.users import current_user
+
+    s, sn = kb["s"], kb["sn"]
+    lms = Chatbot(key="lms", name="Learning Management System", description="", direct_feed=True)
+    s.add(lms)
+    s.flush()
+    rows = {n: SnArticle(chatbot_id=lms.id, status=st, number=n, title=t, content=c, labels=fl, sn_content="x")
+            for n, st, t, c, fl in [("KB10", "published", "Submit an assignment", "1. Open Assignments.\n![shot](sn-asset:" + "b" * 32 + ")\n2. Select Submit.", []),
+                                    ("KB11", "published", "Agent notes", "For staff.", ["Internal only"]),
+                                    ("KB12", "retired", "Old tool", "Gone.", []),
+                                    ("KB13", "pending_retirement", "Blackboard login", "Still valid.", []),
+                                    ("KB14", "draft", "Not ready", None, [])]}
+    s.add_all(rows.values())
+    s.commit()
+    app.dependency_overrides[get_db] = lambda: s
+    app.dependency_overrides[current_user] = lambda: User(id=1, name="Admin", password_hash="x", is_admin=True, kb_ids=[], cat_ids=[])
+    monkeypatch.setattr(cb_api, "CHATBOT_FEED_TOKEN", "t0ken")
+    monkeypatch.setattr(chatbot_kb, "CHATBOT_FEED_TOKEN", "t0ken")
+    c, h = TestClient(app), {"X-Feed-Token": "t0ken"}
+    try:
+        assert [b for b in c.get("/api/chatbots").json() if b["key"] == "lms"][0]["direct_feed"] is True
+        assert c.put("/api/chatbots/lms/chatbot/feed", json={"on": True}).status_code == 400      # nothing released yet
+        sn.publish_version(s, lms, "First", "Pat")
+        st = c.put("/api/chatbots/lms/chatbot/feed", json={"on": True}).json()
+        assert st["direct"] is True and st["feed_on"] is True and st["version"] == 1 and st["entries"] == 2
+        assert c.get("/api/chatbots/lms/chatbot/feed").json()["entries"] == 2
+        info = c.get("/api/chatbot-feed/lms", headers=h).json()
+        assert info["enabled"] is True and info["version"] == 1 and info["entries"] == 2 and info["filename"] == "lms-kb.docx"
+        doc = c.get("/api/chatbot-feed/lms/document", headers=h)
+        back = parse(doc.content)
+        assert sorted(e["title"] for e in back) == ["Blackboard login", "Submit an assignment"]     # no internal, retired or draft
+        text = [e for e in back if e["title"] == "Submit an assignment"][0]["content"]
+        assert "Open Assignments." in text and "sn-asset" not in text
+        assert c.get("/api/chatbot-feed/lms/document", headers=h).content == doc.content            # same release, same bytes
+        # publishing an article proposes nothing for a chatbot KB that doesn't exist
+        a = rows["KB10"]
+        sn.edit(s, a, "Pat", content="1. Open Assignments.\n2. Select Submit.\n3. Done.")
+        sn.send_for_review(s, a, "Pat")
+        sn.publish_article(s, a, "Lee")
+        s.commit()
+        assert s.query(CbEntry).filter(CbEntry.chatbot_id == lms.id).count() == 0
+        assert "3. Done." not in parse(c.get("/api/chatbot-feed/lms/document", headers=h).content)[1]["content"] + parse(c.get("/api/chatbot-feed/lms/document", headers=h).content)[0]["content"]
+        sn.publish_version(s, lms, "Second", "Pat")                                                 # reaches the chatbot with the release
+        assert c.get("/api/chatbot-feed/lms", headers=h).json()["version"] == 2
+        assert any("Done." in e["content"] for e in parse(c.get("/api/chatbot-feed/lms/document", headers=h).content))
+        assert c.get("/api/chatbots/lms/home").json()["chatbot"]["direct"] is True
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_copy_a_category_into_its_own_chatbot(kb) -> None:
+    from app.models import Chatbot, SnArticle, SnCategory, SnLink
+    from app.sn_copy import copy_subtree
+
+    s, bot = kb["s"], kb["bot"]
+    s.add(SnLink(chatbot_id=bot.id, category_id=kb["ref"].id, article_id=kb["art"].id, url="https://www.ttu.edu/refunds", status="ok", text="page", content_hash="h"))
+    lms = Chatbot(key="lms", name="Learning Management System", description="", direct_feed=True)
+    s.add(lms)
+    s.commit()
+    assert copy_subtree(s, bot, "f" * 32, lms, "Pat") == {"categories": 1, "articles": 1, "articles_skipped": 0, "links": 1}
+    cat = s.query(SnCategory).filter_by(chatbot_id=lms.id).one()
+    assert (cat.name, cat.path, cat.parent_id, cat.sys_id) == ("Refunds", "Refunds", None, "r" * 32)   # the root's children become the top level
+    a = s.query(SnArticle).filter_by(chatbot_id=lms.id).one()
+    assert (a.title, a.status, a.number, a.category_id) == ("Refund Policy", "published", "KB1", cat.id) and a.content == kb["art"].content
+    link = s.query(SnLink).filter_by(chatbot_id=lms.id).one()
+    assert link.article_id == a.id and link.text == "page"
+    assert s.query(SnArticle).filter_by(chatbot_id=bot.id).count() == 1                                  # the source is untouched
+    assert copy_subtree(s, bot, "f" * 32, lms, "Pat") == {"categories": 0, "articles": 0, "articles_skipped": 1, "links": 0}
