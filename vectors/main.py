@@ -616,6 +616,48 @@ def _full_kb_chunks(agent_name: str) -> list[dict]:
     return chunks
 
 
+# A KB too large to send whole (an agent with "article_context": True) still gets whole articles, not fragments:
+# retrieval picks the passages, then every passage of the articles they came from is handed to the model.
+# In the KB document each article opens with "If asked questions about <title>, answer with".
+_ARTICLE_OPENER = "If asked questions about"
+ARTICLE_CONTEXT_MAX_CHARS = int(os.getenv("ARTICLE_CONTEXT_MAX_CHARS", "70000"))
+ARTICLE_CONTEXT_MAX_ARTICLES = int(os.getenv("ARTICLE_CONTEXT_MAX_ARTICLES", "6"))
+
+
+def _expand_to_articles(agent_name: str, results: list[dict]) -> list[dict]:
+    """The retrieved passages, widened to the complete articles they belong to (best-ranked articles first, within
+    a size budget), in document order. Falls back to the passages themselves if the index can't be read."""
+    try:
+        everything = sorted(_full_kb_chunks(agent_name), key=lambda c: (c["source"], c["chunk_index"]))
+    except Exception as e:
+        logger.error(f"[{agent_name}] article context: could not read the index ({e}); using the passages")
+        return results
+    article_of: dict[tuple[str, int], int] = {}
+    articles: list[list[dict]] = []
+    last_source = None
+    for c in everything:
+        if c["source"] != last_source or c["text"].lstrip().startswith(_ARTICLE_OPENER) or not articles:
+            articles.append([])
+            last_source = c["source"]
+        articles[-1].append(c)
+        article_of[(c["source"], c["chunk_index"])] = len(articles) - 1
+    picked: list[int] = []
+    size = 0
+    for r in results:                                         # already in rank order
+        idx = article_of.get((r.get("source", ""), int(r.get("chunk_index", 0) or 0)))
+        if idx is None or idx in picked:
+            continue
+        chars = sum(len(c["text"]) for c in articles[idx])
+        if picked and (size + chars > ARTICLE_CONTEXT_MAX_CHARS or len(picked) >= ARTICLE_CONTEXT_MAX_ARTICLES):
+            continue
+        picked.append(idx)
+        size += chars
+    if not picked:
+        return results
+    print(f"--- ARTICLE CONTEXT: {len(picked)} articles, {size} chars")
+    return [c for idx in picked for c in articles[idx]]
+
+
 # ── KB Curation switch ───────────────────────────────────────────────────────────
 # When KB Curation's "Chatbot uses KB Curation" switch is on for an agent, its knowledge base
 # comes from the latest chatbot KB version published there, as a Word document in the same shape
@@ -672,7 +714,8 @@ async def _check_agent(agent_id: str, cfg: dict) -> None:
             logger.info(f"KB watcher [{agent_id}]: no change.")
             return
         logger.info(f"KB watcher [{agent_id}]: change detected in {filename}, re-ingesting...")
-        count = run_ingestion_from_bytes(data, filename, cfg["collection"], full=True)
+        # In a worker thread: indexing a large KB takes a minute or more and must not hold up people chatting.
+        count = await asyncio.to_thread(run_ingestion_from_bytes, data, filename, cfg["collection"], True)
         _topic_menu_cache.pop(agent_id, None)
         _topic_detail_cache.pop(agent_id, None)
         _full_kb_cache.pop(agent_id, None)
@@ -693,6 +736,8 @@ async def _check_all_agents() -> None:
 async def lifespan(app: FastAPI):
     await _check_all_agents()
     active = [k for k, v in AGENTS.items() if v.get("kb_url")]
+    if KB_CURATION_URL and KB_CURATION_FEED_TOKEN:          # agents fed by KB Curation need the poll too, with or without a document
+        active = list(AGENTS)
     if active:
         scheduler = AsyncIOScheduler()
         scheduler.add_job(_check_all_agents, "interval", minutes=KB_POLL_MINUTES)
@@ -1145,6 +1190,19 @@ def _major_topics_for_agent(agent_name: str) -> list[str]:
             "Textbooks, purchasing, and shipping",
             "Counselor, school, district, and institutional services",
             "Forms, contacts, and student support",
+        ]
+    if agent_name == "lms":
+        return [
+            "Canvas basics: logging in, navigation, notifications, and settings",
+            "Assignments: creating, submitting, due dates, and peer reviews",
+            "Discussions",
+            "New Quizzes",
+            "Gradebook and SpeedGrader",
+            "Rubrics and enhanced rubrics",
+            "New Analytics",
+            "Course copy, cross-listing, and development shells",
+            "Turnitin and other course tools",
+            "Blackboard support",
         ]
     return [
         "Answer questions that appear in the indexed documents",
@@ -1667,7 +1725,8 @@ async def _chat_impl(agent_name: str, req: ChatRequest, request: Request, log_id
     # soon as the flag is off. No semantic-cache reuse across the two, since
     # a stale RAG-era (or full-context-era) cache hit shouldn't leak in when
     # the flag is flipped.
-    if FULL_KB_CONTEXT_MODE:
+    # An agent can opt out ("full_kb_context": False) when its KB is too large to send whole.
+    if FULL_KB_CONTEXT_MODE and AGENTS[agent_name].get("full_kb_context", True):
         guardrails = AGENTS[agent_name].get("guardrails", "")
         full_chunks = _full_kb_chunks(agent_name)
 
@@ -1751,7 +1810,7 @@ async def _chat_impl(agent_name: str, req: ChatRequest, request: Request, log_id
     # leaking into a welcome response.
     if _is_greeting_query(req.message):
         label = AGENTS[agent_name].get("display_name", agent_name)
-        greeting_response = (
+        greeting_response = AGENTS[agent_name].get("greeting") or (
             f"Hello! I can help with questions about {label}, including programs, "
             "admissions, costs, courses, policies, and student support. What would you like to know?"
         )
@@ -2003,16 +2062,23 @@ async def _chat_impl(agent_name: str, req: ChatRequest, request: Request, log_id
         if image_ids:
             print(f"--- IMAGES: {image_ids}")
 
+    # Whole articles, streamed as they are written (as the full-KB pipeline does), for agents that ask for it.
+    article_context = bool(AGENTS[agent_name].get("article_context"))
+    answer_kwargs: dict = {"user_context": persistent_context, "has_more": has_more_content}
+    answer_chunks = results
+    if article_context:
+        answer_chunks = _expand_to_articles(agent_name, results)
+        answer_kwargs = {"models": [FULL_KB_CONTEXT_MODEL], "verify": False, "evidence_in_system": True}
+
     async def streamer():
         full = ""
         t_llm = time.monotonic()
         async for chunk in stream_answer(
             answer_question,
-            results,
+            answer_chunks,
             guardrails=guardrails,
             history=history_dicts,
-            user_context=persistent_context,
-            has_more=has_more_content,
+            **answer_kwargs,
         ):
             full += chunk
             yield chunk

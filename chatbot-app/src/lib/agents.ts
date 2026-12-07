@@ -34,6 +34,18 @@ const AGENT_META: Record<string, AgentMeta> = {
       { title: "Grade reports", prompt: "How do I view and print my student's grade report?" },
     ],
   },
+  lms: {
+    label: "TTU LMS Support",
+    assistantName: "Canvas & Blackboard Assistant",
+    tagline:
+      "Ask how to do something in Canvas or Blackboard: assignments, discussions, quizzes, grades, rubrics, and course setup.",
+    suggestions: [
+      { title: "Assignments", prompt: "How do I submit an assignment in Canvas?" },
+      { title: "Quizzes", prompt: "How do I create a quiz in New Quizzes?" },
+      { title: "Grading", prompt: "How do I grade submissions in SpeedGrader?" },
+      { title: "Course copy", prompt: "How do I copy content from one Canvas course to another?" },
+    ],
+  },
 };
 
 export function getAgentMeta(agentId: string, displayName?: string): AgentMeta {

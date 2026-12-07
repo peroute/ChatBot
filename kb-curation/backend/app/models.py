@@ -32,6 +32,9 @@ class Chatbot(Base):
     gdoc_synced_at: Mapped[datetime | None] = mapped_column(TS)
     gdoc_error: Mapped[str | None] = mapped_column(Text)
     scope_threshold: Mapped[float | None] = mapped_column(Float)     # how close to Ryan's KB an entry must be
+    # The live chatbot answers straight from the latest release: every published article that isn't Internal only.
+    # No separate chatbot KB, no Chatbot review (see chatbot_kb.direct_items).
+    direct_feed: Mapped[bool] = mapped_column(Boolean, default=False)
     created_at: Mapped[datetime] = mapped_column(TS, default=now)
 
 

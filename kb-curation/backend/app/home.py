@@ -26,15 +26,23 @@ def home(db: Session, bot: Chatbot, cats: set[int] | None, user: User, weeks: in
     last_import = db.scalar(select(func.max(Activity.created_at)).where(Activity.chatbot_id == bot.id, Activity.action == "import"))
     chatbot = None
     recent = []
-    if full:
+    if full and bot.direct_feed:                          # the release is the chatbot KB: nothing to review or publish apart
+        v = sn.latest(db, bot)
+        n = len(chatbot_kb.direct_items(v))
+        chatbot = {"direct": True, "entries": n, "waiting": 0, "unpublished": 0,
+                   "version": {"number": v.number, "at": v.created_at, "entries": n} if v else None,
+                   "source": chatbot_kb.source_state(db, bot)}
+    elif full:
         v = chatbot_kb.latest(db, bot)
         src = chatbot_kb.source_state(db, bot)
         chatbot = {
+            "direct": False,
             "entries": db.scalar(select(func.count()).select_from(CbEntry).where(CbEntry.chatbot_id == bot.id, CbEntry.status == "live")) or 0,
             "waiting": chatbot_kb.waiting(db, bot.id), "unpublished": chatbot_kb.unpublished(db, bot),
             "version": {"number": v.number, "at": v.created_at, "entries": len(v.items)} if v else None,
             "source": src,
         }
+    if full:
         recent = [{"id": a.id, "summary": a.summary, "actor": a.actor, "at": a.created_at, "area": a.area}
                   for a in db.scalars(select(Activity).where(Activity.chatbot_id == bot.id).order_by(Activity.id.desc()).limit(8))]
     return {

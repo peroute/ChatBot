@@ -7,6 +7,8 @@ AGENT_ALIASES: dict[str, str] = {
     "ttu-online": "ttu-online",
     "ttu_online": "ttu-online",
     "online_chat": "ttu-online",
+    "lms": "lms",
+    "lms_chat": "lms",
 }
 
 

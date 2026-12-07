@@ -15,7 +15,7 @@ type Flow = {
   todo: { total: number };
   pages: { total: number; error: number };
   releases: { latest: { number: number; at: string } | null; unreleased: number } | null;
-  chatbot: { entries: number; waiting: number; unpublished: number; version: { number: number; at: string } | null; source: { configured: boolean; feed_on: boolean; feed_ready: boolean } } | null;
+  chatbot: { direct?: boolean; entries: number; waiting: number; unpublished: number; version: { number: number; at: string } | null; source: { configured: boolean; feed_on: boolean; feed_ready: boolean } } | null;
 };
 const day = (s: string) => new Date(s).toLocaleDateString(undefined, { month: "short", day: "numeric" });
 
@@ -77,7 +77,7 @@ export default function SnHowItWorksPage() {
   const cb = d?.chatbot;
   const rel = d?.releases?.latest;
 
-  const steps: Step[] = d ? [
+  const all: Step[] = d ? [
     { t: "ServiceNow articles", who: "Import, can run again", see: ["See them in Knowledge base", "/servicenow/kb"],
       d: "The help articles come from ServiceNow with their categories, state (draft, in review, published…), keywords and flags (Internal only when there's no \"Public view\"). On a new import: changed only in ServiceNow, ServiceNow wins; changed only here, this app wins; changed in both, ServiceNow's version waits for a reviewer.",
       stat: d.last_import ? [d.total, `articles, pulled ${day(d.last_import)}`] : ["—", "not imported yet"] },
@@ -103,13 +103,20 @@ export default function SnHowItWorksPage() {
     { t: "Live chatbot answers", who: "Automatic", stat: cb ? [cb.source.feed_on ? "On" : "Off", "the switch"] : undefined,
       d: <>With the switch <b>Chatbot uses KB Curation</b> on (Chatbot → Publish), the live chatbot reads the latest published version at its next check, within about 30 minutes. With it off, the chatbot answers from its own Word document.</> },
   ] : [];
+  // a chatbot that reads the release itself: no chatbot KB steps, and the release is what it answers from
+  const steps: Step[] = all.filter((s) => !cb?.direct || (s.t !== "Chatbot review" && s.t !== "Publish the chatbot KB"))
+    .map((s): Step => !cb?.direct ? s
+      : s.t === "Release" ? { ...s, d: <>Saves a numbered version of the whole knowledge base, every article labeled with its state and flags. <b>This is what the chatbot answers from</b>: this chatbot has no separate chatbot KB, so a published article reaches it with the next release.</> }
+      : s.t === "Live chatbot answers" ? { ...s, d: <>With the switch <b>Chatbot uses this knowledge base</b> on (Release), the live chatbot reads the latest release at its next check, within about 30 minutes: every published article that isn&apos;t Internal only ({cb.entries.toLocaleString()} now). With it off, the chatbot keeps what it has.</> }
+      : s);
+  const tabs: { value: "big" | "life" | "chatbot"; label: string }[] = [{ value: "big", label: "The big picture" }, { value: "life", label: "An article's life" }, ...(cb?.direct ? [] : [{ value: "chatbot" as const, label: "The chatbot KB" }])];
 
   return (
     <Page>
       <PageHeader title="How it works" description={tab === "big" ? "How an answer gets from ServiceNow to the live chatbot, and where a person steps in."
         : tab === "life" ? "The same states as ServiceNow. Every article is in exactly one." : "The chatbot's own knowledge base, and how it stays in step with KB Curation."} />
       <VideoTour />
-      <Tabs className="mb-5" value={tab} onChange={setTab} items={[{ value: "big", label: "The big picture" }, { value: "life", label: "An article's life" }, { value: "chatbot", label: "The chatbot KB" }]} />
+      <Tabs className="mb-5" value={tab} onChange={setTab} items={tabs} />
       {o.error && <ErrorNote>{o.error}</ErrorNote>}
       {tab === "big" ? (!d ? (!o.error && <Loading />) : (
         <div className="grid gap-6 lg:grid-cols-[1fr_260px]">
@@ -146,7 +153,8 @@ export default function SnHowItWorksPage() {
             </Card>
             <Card className="p-4">
               <p className="mb-1 font-semibold">Safe by design</p>
-              The AI only suggests. Nothing reaches students until a person publishes the article, approves it for the chatbot <b>and</b> publishes a chatbot KB version.
+              {cb?.direct ? <>The AI only suggests. Nothing reaches students until a person publishes the article <b>and</b> an admin releases a version.</>
+                : <>The AI only suggests. Nothing reaches students until a person publishes the article, approves it for the chatbot <b>and</b> publishes a chatbot KB version.</>}
             </Card>
           </div>
         </div>

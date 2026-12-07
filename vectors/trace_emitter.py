@@ -12,6 +12,7 @@ from typing import TypedDict, List
 AGENT_COLLECTION_MAP = {
     "ttu-online": "ttu_kb",
     "k12":        "k12",
+    "lms":        "lms",
 }
 
 TRACE_DIR = Path(__file__).parent / "traces"

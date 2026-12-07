@@ -13,7 +13,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
 
 router = APIRouter(prefix="/api/v1/traces", tags=["traces"])
 
-VALID_AGENTS = {"ttu-online", "k12"}
+VALID_AGENTS = {"ttu-online", "k12", "lms"}
 TRACE_DIR = Path(__file__).parent / "traces"
 
 _DATE_FILE_PATTERN = re.compile(r"^(\d{4}-\d{2}-\d{2})\.jsonl$")

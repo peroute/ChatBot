@@ -7,7 +7,7 @@ import { api, useApi } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { Button, inputCls, Label, Modal, useToast } from "./ui";
 
-type Bot = { key: string; name: string; description: string; waiting: number; sn_waiting?: number; cb_waiting?: number; sn_unreleased?: number; cb_unpublished?: number };
+type Bot = { key: string; name: string; description: string; waiting: number; sn_waiting?: number; cb_waiting?: number; sn_unreleased?: number; cb_unpublished?: number; direct_feed?: boolean };
 
 const NAV: { group?: string; items: { href: string; label: string; icon: typeof Globe; badge?: "web" | "sn" | "cb" | "rel" | "pub"; exact?: boolean; admin?: boolean }[] }[] = [
   // Previous architecture, hidden for now:
@@ -118,7 +118,8 @@ export function Shell({ children }: { children: ReactNode }) {
         </div>
 
         <nav className="scroll-thin flex-1 overflow-y-auto px-3 pb-3">
-          {NAV.map((g, gi) => (
+          {/* a chatbot that reads the release itself has no chatbot KB section */}
+          {NAV.filter((g) => !(g.group === "Chatbot" && current?.direct_feed)).map((g, gi) => (
             <div key={gi} className="mt-3">
               {g.group && <div className="px-2.5 pb-1 text-[11px] font-medium uppercase tracking-wider text-neutral-500">{g.group}</div>}
               {g.items.filter((it) => !it.admin || me?.is_admin).map((it) => {
