@@ -426,6 +426,26 @@ def feed_state(bot: Chatbot = Depends(get_bot), user: User = Depends(current_use
     return {**cb.source_state(db, bot), "is_admin": bool(user.is_admin)}
 
 
+@router.get("/api/chatbots/{key}/chatbot/direct")
+def direct_kb(category: str = "", q: str = "", bot: Chatbot = Depends(get_bot), user: User = Depends(current_user), db: Session = Depends(get_db)):
+    """The Chatbot KB page of a chatbot that reads the knowledge base itself: exactly what the live chatbot was given."""
+    if not bot.direct_feed:
+        raise HTTPException(404, "This chatbot has a chatbot knowledge base of its own.")
+    v = sn.latest(db, bot)
+    return {**cb.direct_kb(v, category, q), "state": {**cb.source_state(db, bot), "is_admin": bool(user.is_admin)},
+            "release": {"number": v.number, "at": v.created_at.isoformat(), "by": v.created_by} if v else None}
+
+
+@router.get("/api/chatbots/{key}/chatbot/direct/document")
+def direct_file(bot: Chatbot = Depends(get_bot), db: Session = Depends(get_db)):
+    """The Word document the live chatbot reads, to download and check."""
+    v = sn.latest(db, bot) if bot.direct_feed else None
+    if v is None:
+        raise HTTPException(404, "Nothing has been released yet.")
+    return Response(cb.direct_document(v), media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                    headers={"Content-Disposition": f'attachment; filename="{bot.key}-kb-v{v.number}-as-the-chatbot-reads-it.docx"'})
+
+
 @router.put("/api/chatbots/{key}/chatbot/feed")
 def switch_feed(b: FeedIn, bot: Chatbot = Depends(admin_bot), who: str = Depends(actor), db: Session = Depends(get_db)):
     return guard(cb.set_feed, db, bot, b.on, who)

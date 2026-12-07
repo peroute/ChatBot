@@ -156,7 +156,7 @@ function Body({ d, bot }: { d: Home; bot: string }) {
             lines={[d.releases.latest ? `${ago(d.releases.latest.at)} by ${d.releases.latest.by}` : "", d.releases.unreleased ? `${d.releases.unreleased} not released yet` : "Nothing waiting"].filter(Boolean)} />}
           {cb && !cb.direct && <Step href={`/${bot}/chatbot`} icon={<FileText className="size-4" />} tint="#8e4ec6" title="Chatbot KB" big={cb.version ? `Version ${cb.version.number}` : "No version yet"}
             lines={[`${cb.entries.toLocaleString()} entries`, cb.source.configured ? (cb.source.error ? <span className="font-medium text-red-700">Document check failed</span> : `Document checked ${ago(cb.source.checked_at)}`) : "Document watcher is off"]} />}
-          {cb?.direct && <Step href={d.is_admin ? `${sn}/publish` : undefined} icon={<Bot className="size-4" />} tint={cb.source.feed_on ? "#00a37a" : "#9aa1a9"} title="Live chatbot" last
+          {cb?.direct && <Step href={`/${bot}/chatbot`} icon={<Bot className="size-4" />} tint={cb.source.feed_on ? "#00a37a" : "#9aa1a9"} title="Live chatbot" last
             big={cb.source.feed_on ? "Reads the release" : "Not taking releases"} lines={[`${cb.entries.toLocaleString()} articles it may answer from`, cb.source.feed_on ? "Switch is on" : cb.source.feed_ready ? "Switch is off" : "Not connected on this server"]} />}
           {cb && !cb.direct && <Step href={d.is_admin ? `/${bot}/chatbot/publish` : undefined} icon={<Bot className="size-4" />} tint={cb.source.feed_on ? "#00a37a" : "#9aa1a9"} title="Live chatbot" last
             big={cb.source.feed_on ? "Reads KB Curation" : "Reads its Word document"} lines={[cb.source.feed_on ? "Switch is on" : cb.source.feed_ready ? "Switch is off" : "Not connected on this server"]} />}
