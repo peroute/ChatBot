@@ -619,8 +619,25 @@ def direct_items(v: SnVersion | None) -> list[dict]:
             continue
         text = "\n".join(ln for ln in (it.get("content") or "").split("\n") if not IMG.match(ln.strip())).strip()
         if text:
-            out.append({"entry_id": it["entry_id"], "title": (it.get("title") or "Untitled").strip(), "content": text, "position": len(out)})
+            out.append({"entry_id": it["entry_id"], "title": (it.get("title") or "Untitled").strip(), "content": text, "position": len(out),
+                        "number": it.get("number"), "category": it.get("category") or "Uncategorized", "state": labels[0]})
     return out
+
+
+def direct_kb(v: SnVersion | None, category: str = "", q: str = "") -> dict:
+    """The chatbot's knowledge base as a page can show it: the entries of the release the live chatbot reads, by
+    category, with a search over titles and text."""
+    items = direct_items(v)
+    cats: dict[str, int] = {}
+    for it in items:
+        cats[it["category"]] = cats.get(it["category"], 0) + 1
+    words = [w for w in q.lower().split() if w]
+    rows = [it for it in items if (not category or it["category"] == category)
+            and all(w in (it["title"] + " " + (it["number"] or "") + " " + it["content"]).lower() for w in words)]
+    return {"total": len(items), "chars": sum(len(it["content"]) for it in items),
+            "categories": [{"name": n, "entries": c} for n, c in cats.items()],
+            "entries": [{"id": it["entry_id"], "number": it["number"], "title": it["title"], "category": it["category"], "state": it["state"],
+                         "chars": len(it["content"]), "excerpt": " ".join(it["content"].split())[:260]} for it in rows]}
 
 
 def direct_document(v: SnVersion) -> bytes:

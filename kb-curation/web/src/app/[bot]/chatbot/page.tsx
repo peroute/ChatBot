@@ -1,5 +1,5 @@
 "use client";
-import { BookOpenCheck, FileText, FileUp, Link2, RefreshCw, Search } from "lucide-react";
+import { BookOpenCheck, Download, FileText, FileUp, Link2, RefreshCw, Rocket, Search } from "lucide-react";
 import Link from "next/link";
 import { useRef, useState } from "react";
 import { API, api, useApi } from "@/lib/api";
@@ -9,7 +9,124 @@ import { useBot } from "@/components/shell";
 import { Badge, Button, Card, Empty, ErrorNote, inputCls, Loading, Page, PageHeader, paged, Pager, useToast } from "@/components/ui";
 import { ago, cn } from "@/lib/utils";
 
+type Direct = {
+  total: number; chars: number; categories: { name: string; entries: number }[];
+  entries: { id: number; number: string | null; title: string; category: string; state: string; chars: number; excerpt: string }[];
+  release: { number: number; at: string; by: string } | null;
+  state: { feed_on: boolean; feed_ready: boolean; is_admin: boolean };
+};
+
 export default function ChatbotKbPage() {
+  const bot = useBot();
+  const feed = useApi<{ direct: boolean }>(`/api/chatbots/${bot}/chatbot/feed`);
+  if (feed.error) return <Page wide><ErrorNote>{feed.error}</ErrorNote></Page>;
+  if (!feed.data) return <Page wide><Loading /></Page>;
+  return feed.data.direct ? <DirectKb /> : <OwnKb />;
+}
+
+/** A chatbot that reads the knowledge base itself: its chatbot KB is the latest release, shown here as the chatbot got it. */
+function DirectKb() {
+  const bot = useBot();
+  const toast = useToast();
+  const [cat, setCat] = useUrlState<string>("category", "");
+  const [q, setQ] = useUrlState<string>("q", "");
+  const [pageNo, setPageNo] = useState(1);
+  const [busy, setBusy] = useState(false);
+  const all = useApi<Direct>(`/api/chatbots/${bot}/chatbot/direct`);
+  const list = useApi<Direct>(`/api/chatbots/${bot}/chatbot/direct?category=${encodeURIComponent(cat)}&q=${encodeURIComponent(q.trim())}`);
+  const d = all.data;
+  const flip = async () => {
+    if (!d) return;
+    const on = !d.state.feed_on;
+    if (!on && !window.confirm("Turn the live chatbot off this knowledge base? It keeps what it last loaded and stops taking new releases.")) return;
+    setBusy(true);
+    try {
+      await api(`/api/chatbots/${bot}/chatbot/feed`, { method: "PUT", body: { on } });
+      toast(on ? "The live chatbot now takes each new release" : "The live chatbot no longer takes new releases");
+      all.reload();
+    } catch (e) { toast((e as Error).message, true); } finally { setBusy(false); }
+  };
+  const rows = list.data?.entries ?? [];
+  const pg = paged(rows, pageNo, 20);
+  return (
+    <Page wide>
+      <PageHeader title="Chatbot knowledge base" description="What the live chatbot answers from. This chatbot reads the knowledge base itself: every published article in the latest release, with no separate review."
+        actions={d?.release && (
+          <div className="flex flex-wrap justify-end gap-2">
+            <a href={`${API}/api/chatbots/${bot}/chatbot/direct/document`}><Button variant="primary"><Download className="size-4" /> Download as the chatbot reads it</Button></a>
+            {d.state.is_admin && <Link href={`/${bot}/servicenow/publish`}><Button><Rocket className="size-4" /> Release</Button></Link>}
+          </div>
+        )} />
+      {(all.error || list.error) && <ErrorNote>{all.error || list.error}</ErrorNote>}
+      {!d ? (!all.error && <Loading />) : !d.release ? (
+        <Card>
+          <Empty icon={<BookOpenCheck className="size-5" />} title="Nothing released yet"
+            action={d.state.is_admin ? <Link href={`/${bot}/servicenow/publish`}><Button variant="primary"><Rocket className="size-4" /> Go to Release</Button></Link> : undefined}>
+            The chatbot answers from the latest release. Cut the first release and its published articles show up here.
+          </Empty>
+        </Card>
+      ) : (
+        <>
+          <div className="mb-4 grid gap-3 sm:grid-cols-4">
+            {[["Entries", d.total.toLocaleString()], ["Categories", d.categories.length], ["From release", `Version ${d.release.number}`],
+              ["Live chatbot", d.state.feed_on ? "On" : "Off"]].map(([l, n]) => (
+              <div key={l as string} className="rounded-2xl border border-line bg-white px-4 py-3">
+                <p className="text-xs text-muted">{l}</p><p className="mt-0.5 text-xl font-semibold tabular-nums">{n}</p>
+              </div>
+            ))}
+          </div>
+          <div className={cn("mb-4 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-xl border px-4 py-2.5 text-[13px]", d.state.feed_on ? "border-blue-200 bg-blue-50/60 text-blue-950" : "border-orange-200 bg-orange-50 text-orange-900")}>
+            <FileText className="size-4 shrink-0" />
+            <span>{d.state.feed_on ? <>The live chatbot answers from release {d.release.number}, cut {ago(d.release.at)}. Each new release reaches it within 30 minutes.</>
+              : <>The live chatbot is not taking releases. It keeps what it last loaded until this is turned on.</>}</span>
+            {d.state.is_admin && <button onClick={flip} disabled={busy} className="ml-auto text-xs font-medium underline disabled:opacity-50">{busy ? "Saving…" : d.state.feed_on ? "Turn off" : "Turn on"}</button>}
+          </div>
+          <div className="grid grid-cols-1 items-start gap-5 lg:grid-cols-[280px_minmax(0,1fr)]">
+            <Card className="p-2">
+              <button onClick={() => { setCat(""); setPageNo(1); }} className={cn("flex w-full items-center justify-between rounded-lg px-3 py-2 text-left text-[13px] font-medium", !cat ? "bg-ink text-white" : "hover:bg-neutral-100")}>
+                All <span className="tabular-nums opacity-70">{d.total}</span>
+              </button>
+              {d.categories.map((c) => (
+                <button key={c.name} onClick={() => { setCat(c.name); setPageNo(1); }} title={c.name}
+                  className={cn("mt-0.5 flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-[13px]", cat === c.name ? "bg-ink text-white" : "hover:bg-neutral-100")}>
+                  <span className="min-w-0 flex-1 truncate">{c.name.split(" > ").slice(-2).join(" › ")}</span>
+                  <span className="shrink-0 tabular-nums opacity-70">{c.entries}</span>
+                </button>
+              ))}
+            </Card>
+            <div className="min-w-0">
+              <div className="relative mb-3">
+                <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-neutral-400" />
+                <input className={cn(inputCls, "pl-9")} placeholder="Search the chatbot KB" value={q} onChange={(e) => { setQ(e.target.value); setPageNo(1); }} />
+              </div>
+              {!list.data ? <Loading /> : rows.length === 0 ? (
+                <Card><Empty icon={<Search className="size-5" />} title="No entries">{q ? "Try another search." : "Nothing in this category."}</Empty></Card>
+              ) : (
+                <>
+                  <Card className="divide-y divide-line">
+                    {pg.rows.map((e) => (
+                      <Link key={e.id} href={`/${bot}/servicenow/article/${e.id}`} className="block px-5 py-4 hover:bg-subtle">
+                        <p className="flex flex-wrap items-center gap-2 text-sm font-medium">
+                          {e.title}
+                          {e.state !== "Published" && <Badge tone="amber">{e.state}</Badge>}
+                        </p>
+                        <p className="mt-0.5 text-xs text-muted">{e.category} · {e.number ?? "No number"} · {e.chars.toLocaleString()} characters</p>
+                        <p className="mt-1.5 line-clamp-2 text-[13px] text-neutral-600">{e.excerpt}</p>
+                      </Link>
+                    ))}
+                  </Card>
+                  <Pager page={pg.page} pages={pg.pages} total={rows.length} size={20} onPage={setPageNo} noun="entry" many="entries" />
+                </>
+              )}
+            </div>
+          </div>
+        </>
+      )}
+    </Page>
+  );
+}
+
+function OwnKb() {
   const bot = useBot();
   const toast = useToast();
   const [cat, setCat] = useUrlState<string>("category", "");

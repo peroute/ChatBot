@@ -118,8 +118,8 @@ export function Shell({ children }: { children: ReactNode }) {
         </div>
 
         <nav className="scroll-thin flex-1 overflow-y-auto px-3 pb-3">
-          {/* a chatbot that reads the release itself has no chatbot KB section */}
-          {NAV.filter((g) => !(g.group === "Chatbot" && current?.direct_feed)).map((g, gi) => (
+          {/* a chatbot that reads the release itself still shows its chatbot KB, without the review and publish steps */}
+          {NAV.map((g) => (g.group === "Chatbot" && current?.direct_feed ? { ...g, items: g.items.filter((it) => it.href === "/chatbot") } : g)).map((g, gi) => (
             <div key={gi} className="mt-3">
               {g.group && <div className="px-2.5 pb-1 text-[11px] font-medium uppercase tracking-wider text-neutral-500">{g.group}</div>}
               {g.items.filter((it) => !it.admin || me?.is_admin).map((it) => {

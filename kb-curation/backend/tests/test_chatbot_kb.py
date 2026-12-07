@@ -347,6 +347,12 @@ def test_direct_chatbot_reads_the_release(kb, env, monkeypatch) -> None:
         st = c.put("/api/chatbots/lms/chatbot/feed", json={"on": True}).json()
         assert st["direct"] is True and st["feed_on"] is True and st["version"] == 1 and st["entries"] == 2
         assert c.get("/api/chatbots/lms/chatbot/feed").json()["entries"] == 2
+        page = c.get("/api/chatbots/lms/chatbot/direct").json()                                   # the Chatbot KB page shows the same two
+        assert page["total"] == 2 and page["release"]["number"] == 1 and page["state"]["feed_on"] is True
+        assert sorted(e["number"] for e in page["entries"]) == ["KB10", "KB13"]
+        assert [e["number"] for e in c.get("/api/chatbots/lms/chatbot/direct", params={"q": "blackboard"}).json()["entries"]] == ["KB13"]
+        assert parse(c.get("/api/chatbots/lms/chatbot/direct/document").content)
+        assert c.get("/api/chatbots/k12/chatbot/direct").status_code == 404
         info = c.get("/api/chatbot-feed/lms", headers=h).json()
         assert info["enabled"] is True and info["version"] == 1 and info["entries"] == 2 and info["filename"] == "lms-kb.docx"
         doc = c.get("/api/chatbot-feed/lms/document", headers=h)
