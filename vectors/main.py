@@ -641,10 +641,18 @@ def _expand_to_articles(agent_name: str, results: list[dict]) -> list[dict]:
     article_of: dict[tuple[str, int], int] = {}
     articles: list[list[dict]] = []
     last_source = None
+    opener = None                                             # the opening line of the article being collected
     for c in everything:
-        if c["source"] != last_source or c["text"].lstrip().startswith(_ARTICLE_OPENER) or not articles:
+        text = c["text"].lstrip()
+        first = text.splitlines()[0].strip() if text else ""
+        starts = first.startswith(_ARTICLE_OPENER)
+        # A long article is cut into several passages and each one repeats its opening line, so a passage starts a
+        # NEW article only when that line differs from the one before. (Treating every opener as a new article
+        # handed the model one slice of a long article instead of all of it.)
+        if c["source"] != last_source or not articles or (starts and first != opener):
             articles.append([])
             last_source = c["source"]
+            opener = first if starts else None
         articles[-1].append(c)
         article_of[(c["source"], c["chunk_index"])] = len(articles) - 1
     picked: list[int] = []

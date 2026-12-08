@@ -46,7 +46,7 @@ function build(data: MapData, f: { audience: Audience; live: boolean; articles: 
   const edges: Edge[] = [];
   const pageNodes = new Map<string, Node>();
   for (const kb of data.kbs) {
-    if (f.kbs.size && !f.kbs.has(kb.key)) continue;
+    if (f.kbs.has(kb.key)) continue;                               // kbs: the knowledge bases switched off
     const kbId = `kb:${kb.key}`;
     const arts = kb.articles.filter((a) => (f.audience === "all" || (f.audience === "internal") === a.internal) && (!f.live || LIVE.has(a.status)));
     const shown = new Set(arts.map((a) => a.id));
@@ -100,6 +100,9 @@ function build(data: MapData, f: { audience: Audience; live: boolean; articles: 
             ["Status", p.status === "error" ? "Could not be read" : p.status === "ok" ? "Read without errors" : "Waiting for its first read"]] };
         pageNodes.set(p.url, n);
         nodes.push(n);
+      } else if (n.kb !== kb.key && !n.facts.some(([k, v]) => k === "Also watched by" && v.includes(kb.name))) {
+        const also = n.facts.find(([k]) => k === "Also watched by");   // one node for a page two knowledge bases follow
+        if (also) also[1] += `, ${kb.name}`; else n.facts.push(["Also watched by", kb.name]);
       }
       if (!edges.some((e) => e.a === to && e.b === n!.id)) edges.push({ a: to, b: n.id, len: 46 });
     }
@@ -455,7 +458,7 @@ export function KnowledgeMap({ data, height, defaultArticles = true, wheelZoom =
           <Chip on={articles} onClick={() => setArticles((v) => !v)} color={C.published}>Articles</Chip>
           <Chip on={pages} onClick={() => setPages((v) => !v)} color={C.page} square>Web pages</Chip>
         </Group>
-        {multi && <Group label="Knowledge bases">{data.kbs.map((k) => <Chip key={k.key} on={!kbs.size || kbs.has(k.key)} onClick={() => toggleKb(k.key)} color={C.kb}>{k.name}</Chip>)}</Group>}
+        {multi && <Group label="Knowledge bases">{data.kbs.map((k) => <Chip key={k.key} on={!kbs.has(k.key)} onClick={() => toggleKb(k.key)} color={C.kb}>{k.name}</Chip>)}</Group>}
         <div className="ml-auto flex items-center gap-1.5 text-xs tabular-nums">
           {found && <span className="rounded-md bg-amber-50 px-2 py-1 font-medium text-amber-800 ring-1 ring-amber-200">{found.size} found</span>}
           {([[model.counts.category, "categories"], [model.counts.article, "articles"], [model.counts.page, "web pages"]] as const).filter(([n]) => n > 0).map(([n, l]) => (
