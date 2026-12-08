@@ -110,6 +110,13 @@ def overview(bot: Chatbot = Depends(get_bot), cats: set[int] | None = Depends(bo
     }
 
 
+@router.get("/api/home")
+def overview(user: User = Depends(current_user), db: Session = Depends(get_db)):
+    """The home page for all knowledge bases together."""
+    from . import home as home_mod
+    return home_mod.overview(db, user)
+
+
 @router.get("/api/chatbots/{key}/home")
 def home(bot: Chatbot = Depends(get_bot), cats: set[int] | None = Depends(bot_cats), user: User = Depends(current_user),
          db: Session = Depends(get_db)):

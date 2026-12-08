@@ -121,5 +121,13 @@ def test_home_page_numbers(env) -> None:
     assert d["categories"] and sum(c["articles"] for c in d["categories"]) == 1
     assert d["chatbot"] is not None and d["chatbot"]["entries"] == 0 and d["recent"]
     assert d["releases"] is not None and d["releases"]["unreleased"] == 1
+    from app.models import Chatbot
+    s.add(Chatbot(key="lms", name="Learning Management System", description="", direct_feed=True))   # a second, empty KB
+    s.commit()
+    o = home.overview(s, admin)                                                    # every KB on one screen
+    assert [k["key"] for k in o["kbs"]] == [bot.key, "lms"] and o["totals"]["kbs"] == 2
+    assert o["totals"]["live"] == 1 and o["totals"]["todo"] == 1 and o["kbs"][0]["chatbot"]["direct"] is False
+    assert o["kbs"][1]["live"] == 0 and o["kbs"][1]["chatbot"]["direct"] is True
+    assert home.overview(s, User(id=9, name="Out", password_hash="x", is_admin=False, kb_ids=[], cat_ids=[]))["kbs"] == []
     limited = home.home(s, bot, {-1}, User(name="Lee", password_hash="x"))       # sees no category: no chatbot, no history
     assert limited["chatbot"] is None and limited["recent"] == [] and limited["releases"] is None and limited["live"] == 0
