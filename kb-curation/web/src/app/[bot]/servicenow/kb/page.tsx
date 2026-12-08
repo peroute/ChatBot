@@ -24,12 +24,13 @@ function Inner() {
   const cat = Number(catId) || null;
   const setCat = (id: number | null) => setCatId(id ? String(id) : "");
   const [flag, setFlag] = useUrlState("flag");
+  const [audience, setAudience] = useUrlState("audience");
   const [q, setQ] = useUrlState("q");
   const [limit, setLimit] = useState(50);
   const cats = useApi<{ categories: SnCategory[] }>(`/api/chatbots/${bot}/servicenow/categories`);
   const sum = useApi<Summary>(`/api/chatbots/${bot}/servicenow/review-summary`);
   const versions = useApi<SnVersion[]>(sum.data?.releases ? `/api/chatbots/${bot}/servicenow/versions` : null);
-  const qs = new URLSearchParams({ status: state, limit: String(limit), ...(cat ? { category: String(cat), sub: "true" } : {}), ...(flag ? { flag } : {}), ...(q.trim() ? { q: q.trim() } : {}) });
+  const qs = new URLSearchParams({ status: state, limit: String(limit), ...(cat ? { category: String(cat), sub: "true" } : {}), ...(flag ? { flag } : {}), ...(audience ? { audience } : {}), ...(q.trim() ? { q: q.trim() } : {}) });
   const list = useApi<{ total: number; articles: SnArticle[] }>(`/api/chatbots/${bot}/servicenow/articles?${qs}`);
   const reset = () => setLimit(50);
   const exp = (f: string) => `${API}/api/chatbots/${bot}/servicenow/export?format=${f}`;
@@ -44,6 +45,11 @@ function Inner() {
         <div className="relative flex-1">
           <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-neutral-400" />
           <input className={cn(inputCls, "pl-9")} placeholder="Search title, text or KB number" value={q} onChange={(e) => { setQ(e.target.value); reset(); }} />
+        </div>
+        <div role="group" aria-label="Audience" className="flex h-9 shrink-0 items-center rounded-[10px] border border-line bg-white p-0.5 text-[13px] font-medium">
+          {([["", "Everything"], ["external", "External"], ["internal", "Internal only"]] as const).map(([v, l]) => (
+            <button key={v} onClick={() => { setAudience(v); reset(); }} className={cn("h-full rounded-lg px-3 transition-colors", audience === v ? "bg-ink text-white" : "text-neutral-600 hover:bg-neutral-100")}>{l}</button>
+          ))}
         </div>
         <select aria-label="Flags" className="h-9 rounded-[10px] border border-line bg-white px-3 text-sm" value={flag} onChange={(e) => { setFlag(e.target.value); reset(); }}>
           <option value="">Flags: Any</option>

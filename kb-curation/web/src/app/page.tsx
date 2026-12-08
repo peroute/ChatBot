@@ -1,9 +1,10 @@
 "use client";
-import { ArrowRight, BookOpenCheck, Bot, CheckCircle2, Globe, ListChecks, LogOut, Rocket } from "lucide-react";
+import { ArrowRight, BookOpenCheck, Bot, CheckCircle2, Globe, ListChecks, LogOut, Maximize2, Rocket } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import type { ReactNode } from "react";
 import { api, useApi } from "@/lib/api";
+import { KnowledgeMap, type MapData } from "@/components/knowledge-map";
 import { Badge, Empty, ErrorNote, Loading } from "@/components/ui";
 import { ago, cn } from "@/lib/utils";
 
@@ -28,6 +29,7 @@ const initials = (name: string) => name.replace(/^TTU /, "").replace(/[^A-Za-z0-
 export default function AllHome() {
   const router = useRouter();
   const q = useApi<Overview>("/api/home", 30000);
+  const map = useApi<MapData>("/api/graph");
   const d = q.data;
   const logout = async () => {
     try { await api("/api/logout", { body: {} }); } catch { /* signed out already */ }
@@ -66,6 +68,14 @@ export default function AllHome() {
             <div className="mt-6 grid gap-4 lg:grid-cols-2 xl:grid-cols-3">
               {d.kbs.map((k) => <KbCard key={k.key} k={k} admin={d.is_admin} />)}
             </div>
+            <div className="mb-3 mt-10 flex items-end justify-between gap-4">
+              <div>
+                <h2 className="text-lg font-semibold tracking-tight">Knowledge Map</h2>
+                <p className="mt-0.5 text-sm text-muted">Every knowledge base as connected pieces: categories, the web pages they follow and the chatbots. Turn on Articles to see each one.</p>
+              </div>
+              <Link href="/map" className="flex shrink-0 items-center gap-1.5 rounded-[10px] border border-line bg-white px-3 py-1.5 text-[13px] font-medium hover:bg-subtle"><Maximize2 className="size-3.5" /> Open full screen</Link>
+            </div>
+            {map.error && !map.data ? <ErrorNote>{map.error}</ErrorNote> : !map.data ? <Loading /> : <KnowledgeMap data={map.data} height={620} defaultArticles={false} />}
           </>
         )}
       </main>
@@ -106,7 +116,7 @@ function KbCard({ k, admin }: { k: Kb; admin: boolean }) {
       <Link href={`${base}/home`} className="group flex items-center gap-3 rounded-xl p-1">
         <span className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-ink text-sm font-semibold text-white">{initials(k.name)}</span>
         <span className="min-w-0 flex-1">
-          <span className="block truncate text-base font-semibold group-hover:underline">{k.name}</span>
+          <span className="block text-base font-semibold leading-tight group-hover:underline">{k.name}</span>
           <span className="block text-xs text-muted">{k.live.toLocaleString()} published of {k.total.toLocaleString()} articles{!k.whole && " · your categories only"}</span>
         </span>
         {k.todo === 0 ? <Badge tone="green" className="shrink-0"><CheckCircle2 className="size-3" /> Up to date</Badge> : <Badge tone="orange" className="shrink-0">{k.todo} to review</Badge>}

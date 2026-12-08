@@ -351,6 +351,11 @@ def test_direct_chatbot_reads_the_release(kb, env, monkeypatch) -> None:
         assert page["total"] == 2 and page["release"]["number"] == 1 and page["state"]["feed_on"] is True
         assert sorted(e["number"] for e in page["entries"]) == ["KB10", "KB13"]
         assert [e["number"] for e in c.get("/api/chatbots/lms/chatbot/direct", params={"q": "blackboard"}).json()["entries"]] == ["KB13"]
+        inside = c.get("/api/chatbots/lms/chatbot/direct", params={"audience": "internal"}).json()   # kept from the chatbot
+        assert [e["number"] for e in inside["entries"]] == ["KB11"] and inside["external"] == 2 and inside["internal"] == 1
+        assert len(c.get("/api/chatbots/lms/chatbot/direct", params={"audience": "all"}).json()["entries"]) == 3
+        nums = lambda a: {x["number"] for x in c.get("/api/chatbots/lms/servicenow/articles", params={"status": "published", "audience": a}).json()["articles"]}
+        assert nums("internal") == {"KB11"} and nums("external") == {"KB10"}
         assert parse(c.get("/api/chatbots/lms/chatbot/direct/document").content)
         assert c.get("/api/chatbots/k12/chatbot/direct").status_code == 404
         info = c.get("/api/chatbot-feed/lms", headers=h).json()

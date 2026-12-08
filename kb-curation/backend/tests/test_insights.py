@@ -129,5 +129,13 @@ def test_home_page_numbers(env) -> None:
     assert o["totals"]["live"] == 1 and o["totals"]["todo"] == 1 and o["kbs"][0]["chatbot"]["direct"] is False
     assert o["kbs"][1]["live"] == 0 and o["kbs"][1]["chatbot"]["direct"] is True
     assert home.overview(s, User(id=9, name="Out", password_hash="x", is_admin=False, kb_ids=[], cat_ids=[]))["kbs"] == []
+    from app import graph
+    g = graph.all_graph(s, admin)                                                  # the Knowledge Map of every KB
+    assert [k["key"] for k in g["kbs"]] == [bot.key, "lms"] and g["kbs"][1]["articles"] == []
+    k = g["kbs"][0]
+    assert {a["number"] for a in k["articles"]} == {"KB1", "KB2"} and k["chatbot"] is not None and k["whole"] is True
+    ids = {c["id"] for c in k["categories"]}
+    assert ids and all(a["category"] in ids for a in k["articles"]) and all(c["parent"] in ids | {None} for c in k["categories"])
+    assert graph.kb_graph(s, bot, {-1})["articles"] == [] and graph.kb_graph(s, bot, {-1})["chatbot"] is None
     limited = home.home(s, bot, {-1}, User(name="Lee", password_hash="x"))       # sees no category: no chatbot, no history
     assert limited["chatbot"] is None and limited["recent"] == [] and limited["releases"] is None and limited["live"] == 0
