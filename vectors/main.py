@@ -711,7 +711,8 @@ def _kb_curation_feed(agent_id: str) -> tuple[bool | None, bytes, str]:
 
 async def _check_agent(agent_id: str, cfg: dict) -> None:
     url = cfg.get("kb_url", "")
-    on, fed, fed_name = _kb_curation_feed(agent_id)
+    # network calls run in a worker thread, so a slow KB Curation or SharePoint never holds up people chatting
+    on, fed, fed_name = await asyncio.to_thread(_kb_curation_feed, agent_id)
     if on is None:
         return
     if not on and not url:
@@ -722,7 +723,7 @@ async def _check_agent(agent_id: str, cfg: dict) -> None:
             data, filename = fed, fed_name
             current_hash = _KBC + hashlib.md5(data).hexdigest()
         else:
-            data, filename = download_sharepoint(url)
+            data, filename = await asyncio.to_thread(download_sharepoint, url)
             current_hash = hashlib.md5(data).hexdigest()
         if _kb_hashes.get(agent_id) == current_hash:
             logger.info(f"KB watcher [{agent_id}]: no change.")
@@ -748,13 +749,14 @@ async def _check_all_agents() -> None:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    await _check_all_agents()
     active = [k for k, v in AGENTS.items() if v.get("kb_url")]
     if KB_CURATION_URL and KB_CURATION_FEED_TOKEN:          # agents fed by KB Curation need the poll too, with or without a document
         active = list(AGENTS)
     if active:
         scheduler = AsyncIOScheduler()
-        scheduler.add_job(_check_all_agents, "interval", minutes=KB_POLL_MINUTES)
+        # The first check runs right away but no longer holds up the start: the chatbot answers from what is
+        # already indexed while a changed document is read. One check at a time (the scheduler's default).
+        scheduler.add_job(_check_all_agents, "interval", minutes=KB_POLL_MINUTES, next_run_time=datetime.now(timezone.utc))
         scheduler.start()
         logger.info(f"KB watcher: polling every {KB_POLL_MINUTES} min for agents: {active}")
     yield
@@ -791,6 +793,18 @@ app.include_router(log_export_router)
 
 
 # ── Models ─────────────────────────────────────────────────────────────────────
+
+MAX_MESSAGE_CHARS = int(os.getenv("MAX_MESSAGE_CHARS", "4000"))      # one question
+MAX_HISTORY_TURNS = int(os.getenv("MAX_HISTORY_TURNS", "30"))        # earlier messages that are read, newest kept
+MAX_HISTORY_CHARS = int(os.getenv("MAX_HISTORY_CHARS", "6000"))      # of each earlier message
+MAX_BODY_BYTES = int(os.getenv("MAX_CHAT_BODY_BYTES", str(1024 * 1024)))
+
+
+def _client_ip(request: Request) -> str:
+    """The visitor's address. Behind nginx every request arrives from the proxy, so the address nginx saw
+    (X-Real-IP, which it sets itself) is used; the API port is not reachable from outside the server."""
+    return (request.headers.get("x-real-ip") or "").strip() or (request.client.host if request.client else "")
+
 
 class HistoryItem(BaseModel):
     role: str      # "user" | "assistant"
@@ -1622,6 +1636,12 @@ async def chat(agent_name: str, req: ChatRequest, request: Request):
     the message is a genuine personal crisis. The response stream is held only
     until that check resolves (normally long before the first token), and is
     replaced by the crisis message if it flags one."""
+    if len(req.message) > MAX_MESSAGE_CHARS:
+        raise HTTPException(status_code=400, detail=f"That message is too long. Please keep it under {MAX_MESSAGE_CHARS} characters.")
+    if int(request.headers.get("content-length") or 0) > MAX_BODY_BYTES:
+        raise HTTPException(status_code=413, detail="That conversation is too long to send. Please start a new chat.")
+    # only the recent part of the conversation is read, each message cut to a sensible length
+    req.history = [HistoryItem(role=t.role, content=t.content[:MAX_HISTORY_CHARS]) for t in req.history[-MAX_HISTORY_TURNS:]]
     crisis_task = asyncio.create_task(_crisis_check(req.message))
     # Fixed up front and returned as headers so the client can attach thumbs
     # up/down feedback to this exact logged interaction via POST /feedback.
@@ -1658,7 +1678,7 @@ async def chat(agent_name: str, req: ChatRequest, request: Request):
                 session_id=req.session_id or str(_uuid.uuid4()),
                 query_text=req.message,
                 agent=canonical_agent_id(agent_name),
-                user_ip=request.client.host if request.client else "",
+                user_ip=_client_ip(request),
                 user_agent=request.headers.get("user-agent", ""),
                 retrieval_result={"method": "crisis_classifier", "chunks_retrieved": 0,
                                   "retrieval_latency_ms": 0, "chunks": []},
@@ -1692,7 +1712,7 @@ async def _chat_impl(agent_name: str, req: ChatRequest, request: Request, log_id
         raise HTTPException(status_code=400, detail="Empty message")
 
     collection   = AGENTS[agent_name]["collection"]
-    user_ip      = request.client.host if request.client else ""
+    user_ip      = _client_ip(request)
     user_agent   = request.headers.get("user-agent", "")
     session_id   = req.session_id or str(_uuid.uuid4())
     t_request    = time.monotonic()

@@ -7,7 +7,7 @@ import secrets
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response
 from pydantic import BaseModel
 from sqlalchemy import func, select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, defer
 
 from . import chatbot_kb as cb, docgen, servicenow as sn
 from .cb_docx import DocError
@@ -73,7 +73,7 @@ def entry_dict(e: CbEntry, cats: dict[int, CbCategory], arts: dict[int, SnArticl
 
 def _articles_for(db: Session, entries: list[CbEntry]) -> dict[int, SnArticle]:
     ids = {e.sn_article_id for e in entries if e.sn_article_id}
-    return {a.id: a for a in db.scalars(select(SnArticle).where(SnArticle.id.in_(ids)))} if ids else {}
+    return {a.id: a for a in db.scalars(select(SnArticle).options(*sn.no_text()).where(SnArticle.id.in_(ids)))} if ids else {}
 
 
 # ── overview and import ───────────────────────────────────────────────────────
@@ -116,7 +116,8 @@ def check_document(bot: Chatbot = Depends(admin_bot), who: str = Depends(actor),
 def document(bot: Chatbot = Depends(get_bot), db: Session = Depends(get_db)):
     """The whole chatbot KB on one page: every category with its entries in full."""
     cats = sorted(_cats(db, bot).values(), key=lambda c: (c.position, c.id))
-    rows = db.scalars(select(CbEntry).where(CbEntry.chatbot_id == bot.id, CbEntry.status == "live")).all()
+    rows = db.scalars(select(CbEntry).options(defer(CbEntry.doc_content), defer(CbEntry.synced_content), defer(CbEntry.p_source_content))
+                      .where(CbEntry.chatbot_id == bot.id, CbEntry.status == "live")).all()
     arts = _articles_for(db, rows)
     by: dict[int | None, list[CbEntry]] = {}
     for e in sorted(rows, key=lambda e: (e.position, e.id)):
@@ -237,7 +238,8 @@ def suggest(b: SuggestIn, bot: Chatbot = Depends(get_bot), who: str = Depends(ac
 @router.get("/api/chatbots/{key}/chatbot/entries")
 def entries(view: str = "kb", category_id: int | None = None, q: str = "", bot: Chatbot = Depends(get_bot), db: Session = Depends(get_db)):
     """view=kb: what the chatbot KB holds. view=review: changes waiting for a reviewer."""
-    stmt = select(CbEntry).where(CbEntry.chatbot_id == bot.id)
+    # a list shows a short excerpt: the document's and the article's copies of the text stay in the database
+    stmt = select(CbEntry).options(defer(CbEntry.doc_content), defer(CbEntry.synced_content), defer(CbEntry.p_source_content)).where(CbEntry.chatbot_id == bot.id)
     stmt = stmt.where(cb.todo_clause()) if view == "review" else stmt.where(CbEntry.status == "live")
     if category_id is not None:
         stmt = stmt.where(CbEntry.category_id == category_id)
@@ -271,8 +273,8 @@ def entry(eid: int, bot: Chatbot = Depends(get_bot), db: Session = Depends(get_d
     d["article"] = _article(a, sn_cats)
     old = f"{e.title or ''}\n{e.content or ''}" if e.content is not None else ""
     new = f"{e.p_title or e.title or ''}\n{e.p_content or ''}" if e.p_kind in ("update", "new") else ""
-    waiting_ids = [x.id for x in sorted(db.scalars(select(CbEntry).where(CbEntry.chatbot_id == bot.id, cb.todo_clause())).all(),
-                                        key=lambda x: (x.detected_at or x.created_at), reverse=True)]
+    waiting_ids = [i for i, _ in sorted(db.execute(select(CbEntry.id, func.coalesce(CbEntry.detected_at, CbEntry.created_at))
+                                                   .where(CbEntry.chatbot_id == bot.id, cb.todo_clause())).all(), key=lambda x: x[1], reverse=True)]
     d.update({
         "content": e.content, "proposed": {"title": e.p_title, "content": e.p_content} if e.p_kind in ("update", "new") else None,
         "word_diff": word_diff(old, new) if e.p_kind == "update" else None,

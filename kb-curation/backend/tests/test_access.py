@@ -170,3 +170,52 @@ def test_admin_saves_category_picks(api_client, world) -> None:
     assert api_client.post("/api/admin/users", json={"name": "Bad", "password": "12345678", "cat_ids": [999999]}).status_code == 400
     cats = api_client.get("/api/admin/categories").json()
     assert {c["path"] for c in cats} == {"Finance", "Finance > Refunds", "Housing"}
+
+
+# ── lists: counts that follow the filters, and the old hidden routes ──────────────────────────────────────────────
+
+def test_list_counts_follow_the_search_and_filters(env, world):
+    """The state tabs and the category tree count what the search and filters leave, not the whole knowledge base."""
+    from app.models import SnArticle
+
+    s, bot = world["s"], world["bot"]
+    s.add_all([SnArticle(chatbot_id=bot.id, status="retired", title="old refund rules", content="refund", sn_content="x", category_id=world["ref"].id),
+               SnArticle(chatbot_id=bot.id, status="published", title="staff note", content="refund desk", sn_content="x",
+                         category_id=world["hou"].id, labels=["Internal only"])])
+    s.commit()
+    c = client_as(env, world["User"](name="admin", password_hash="x", is_admin=True))
+    base = f"/api/chatbots/{bot.key}/servicenow/articles"
+
+    r = c.get(base, params={"status": "published", "q": "REFUND"}).json()
+    assert sorted(a["title"] for a in r["articles"]) == ["refund", "staff note"] and r["total"] == 2
+    assert r["by_status"] == {"published": 2, "retired": 1}
+    assert r["by_category"] == {str(world["ref"].id): 1, str(world["hou"].id): 1}
+    assert "content" not in r["articles"][0] and r["articles"][0]["excerpt"]
+
+    r = c.get(base, params={"status": "published", "audience": "internal"}).json()
+    assert [a["title"] for a in r["articles"]] == ["staff note"] and r["by_status"] == {"published": 1}
+
+    r = c.get(base, params={"status": "published", "category": world["fin"].id}).json()      # the category narrows the tabs, not the tree
+    assert r["by_status"] == {"published": 1, "retired": 1} and r["by_category"][str(world["hou"].id)] == 2
+
+    cats = {x["name"]: x for x in c.get(f"/api/chatbots/{bot.key}/servicenow/categories").json()["categories"]}
+    assert cats["Refunds"]["total"] == 1 and cats["Housing"]["total"] == 2 and cats["Housing"]["published"] == 2
+
+
+def test_old_hidden_routes_are_for_admins(env, world):
+    """Someone with the whole knowledge base, but not an admin, cannot publish or crawl through the hidden old screens."""
+    bot = world["bot"]
+    whole = world["User"](name="reviewer", password_hash="x", is_admin=False, kb_ids=[bot.id])
+    c = client_as(env, whole)
+    for method, path in (("post", f"/api/chatbots/{bot.key}/publish"), ("post", f"/api/chatbots/{bot.key}/crawl"),
+                         ("put", f"/api/chatbots/{bot.key}/document"), ("post", f"/api/chatbots/{bot.key}/sources"),
+                         ("post", f"/api/chatbots/{bot.key}/entries/bulk"), ("put", f"/api/chatbots/{bot.key}/scope")):
+        assert getattr(c, method)(path, json={}).status_code == 403, path
+    assert c.get(f"/api/chatbots/{bot.key}/servicenow/articles", params={"status": "published"}).status_code == 200
+
+
+def test_the_menu_knows_who_has_the_whole_knowledge_base(env, world, finance_user):
+    bot = world["bot"]
+    assert [b["whole"] for b in finance_user.get("/api/chatbots").json() if b["key"] == bot.key] == [False]
+    admin = client_as(env, world["User"](name="admin", password_hash="x", is_admin=True))
+    assert [b["whole"] for b in admin.get("/api/chatbots").json() if b["key"] == bot.key] == [True]

@@ -12,6 +12,12 @@ const POINTS = [
   { icon: ShieldCheck, title: "Nothing goes live unreviewed", text: "A reviewer approves every change before it reaches the chatbot." },
 ];
 
+/** The page the sign-in was asked from, only if it is inside this app (a crafted link can't send people elsewhere). */
+function next(): string {
+  const n = new URLSearchParams(window.location.search).get("next") ?? "";
+  return /^\/[^/\\]/.test(n) && !n.startsWith("/login") ? n : "/";
+}
+
 export default function LoginPage() {
   const router = useRouter();
   const [name, setName] = useState("");
@@ -24,7 +30,7 @@ export default function LoginPage() {
   // already signed in (e.g. the login page was bookmarked): go straight in
   useEffect(() => {
     fetch(`${API}/api/me`, { credentials: "include", cache: "no-store" })
-      .then((r) => { if (r.ok) router.replace("/"); })
+      .then((r) => { if (r.ok) router.replace(next()); })
       .catch(() => {});
   }, [router]);
 
@@ -42,7 +48,7 @@ export default function LoginPage() {
         const j = await r.json().catch(() => ({}));
         throw new Error(r.status === 401 ? "That name and password don't match. Check both and try again." : j.detail || `Sign-in failed (${r.status})`);
       }
-      router.replace("/");
+      router.replace(next());
     } catch (e) {
       const m = (e as Error).message;
       setErr(m === "Failed to fetch" ? "Can't reach the KB Curation server. Check that you are on the TTU network or VPN." : m);

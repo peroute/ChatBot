@@ -15,7 +15,7 @@ INTERNAL = sn.INTERNAL
 def kb_graph(db: Session, bot: Chatbot, cats: set[int] | None) -> dict:
     """One knowledge base's pieces. `cats` is what the person may see (None: all of it)."""
     every = list(db.scalars(select(SnCategory).where(SnCategory.chatbot_id == bot.id).order_by(SnCategory.position, SnCategory.id)))
-    arts = list(db.scalars(select(SnArticle).where(SnArticle.chatbot_id == bot.id, article_in(cats)).order_by(SnArticle.id)))
+    arts = list(db.scalars(select(SnArticle).options(*sn.no_text()).where(SnArticle.chatbot_id == bot.id, article_in(cats)).order_by(SnArticle.id)))
     by_id = {c.id: c for c in every}
     keep: set[int] = set()                                  # a category is shown with all its parents
     for cid in ({a.category_id or a.p_category_id for a in arts} if cats is not None else set(by_id)):

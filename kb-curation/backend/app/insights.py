@@ -40,7 +40,7 @@ def _week(d: datetime) -> datetime:
 def insights(db: Session, bot: Chatbot, cats: set[int] | None, weeks: int = 12, releases: bool = False) -> dict:
     t = now()
     start = _week(t) - timedelta(weeks=weeks - 1)
-    arts = db.scalars(select(SnArticle).where(SnArticle.chatbot_id == bot.id, article_in(cats))).all()
+    arts = db.scalars(select(SnArticle).options(*sn.no_text()).where(SnArticle.chatbot_id == bot.id, article_in(cats))).all()
     by_id = {a.id: a for a in arts}
     title = lambda a: a.title or a.p_title or a.number or f"Article {a.id}"
 
