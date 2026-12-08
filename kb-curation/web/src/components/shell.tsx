@@ -1,5 +1,5 @@
 "use client";
-import { BookOpenCheck, ChartColumn, Check, ChevronDown, ChevronsUpDown, GitCompareArrows, Globe, History, Info, Link2, ListChecks, LogOut, Plus, Rocket, Settings, UserRound, Users, Bot as BotIcon, LayoutDashboard, LayoutGrid, Waypoints } from "lucide-react";
+import { BookOpenCheck, ChartColumn, Check, ChevronDown, ChevronsUpDown, GitCompareArrows, Globe, History, Info, Link2, ListChecks, LogOut, Plus, Rocket, Settings, UserRound, Users, Bot as BotIcon, LayoutDashboard, LayoutGrid, Lock, Waypoints } from "lucide-react";
 import Link from "next/link";
 import { useParams, usePathname, useRouter } from "next/navigation";
 import { useEffect, useRef, useState, type ReactNode } from "react";
@@ -153,6 +153,9 @@ export function Shell({ children }: { children: ReactNode }) {
           )}
         </nav>
 
+        <Link href="/personal" className={cn("mx-3 mb-0.5 flex h-8 items-center gap-2.5 rounded-lg px-2.5 text-[13px] font-medium", NAV_OFF)}>
+          <Lock className="size-4" strokeWidth={1.8} /> Personal KB
+        </Link>
         <Link href={`/${bot}/servicenow/how-it-works`} className={cn("mx-3 mb-2 flex h-8 items-center gap-2.5 rounded-lg px-2.5 text-[13px] font-medium", path.endsWith("/how-it-works") ? NAV_ON : NAV_OFF)}>
           <Info className="size-4" strokeWidth={1.8} /> How it works
         </Link>

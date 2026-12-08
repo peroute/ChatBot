@@ -1,0 +1,458 @@
+"""Personal KB: a private knowledge base for each person.
+
+A person uploads files (PDF, Word, PowerPoint, Excel, text) and writes notes. Each one is read, cut into passages and
+indexed. The chat answers a question from the sources the person picked, with a hybrid search: keyword ranking (BM25)
+and meaning (embeddings), merged with reciprocal rank fusion, then an answer written only from those passages, with
+citations. Everything here is filtered by the signed-in user: nobody else, admins included, can list, open or ask
+another person's sources.
+"""
+from __future__ import annotations
+
+import math
+import re
+import subprocess
+import threading
+import zipfile
+from collections import Counter
+from pathlib import Path
+
+import httpx
+import numpy as np
+from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import FileResponse
+from pydantic import BaseModel
+from sqlalchemy import delete, func, select
+from sqlalchemy.orm import Session
+
+from .config import DATA_DIR, OPENAI_API_KEY, PERSONAL_EMBED_MODEL, PERSONAL_MAX_FILE_MB, PERSONAL_MODEL
+from .db import SessionLocal, get_db
+from .models import PkChat, PkChunk, PkMessage, PkSource, User, now
+from .users import current_user
+
+router = APIRouter(prefix="/api/personal")
+
+MAX_SOURCES = 300
+MAX_TEXT = 2_000_000              # characters kept from one source
+CHUNK, OVERLAP = 1100, 150
+TOP_K = 8
+TEXT_TYPES = {".txt", ".md", ".markdown", ".csv", ".tsv", ".json", ".log", ".rtf", ".xml", ".yaml", ".yml"}
+TYPES = {".pdf", ".docx", ".pptx", ".xlsx", ".html", ".htm"} | TEXT_TYPES
+
+
+class PkError(Exception):
+    pass
+
+
+# ── reading a file ────────────────────────────────────────────────────────────
+
+def _xml_text(data: bytes, tag: str) -> list[str]:
+    from lxml import etree
+    root = etree.fromstring(data)
+    return [t for t in ("".join(e.itertext()) for e in root.iter() if etree.QName(e).localname == tag) if t.strip()]
+
+
+def read_file(path: Path, name: str) -> str:
+    """The text of an uploaded file. Raises PkError with a sentence the person can act on."""
+    ext = Path(name).suffix.lower()
+    try:
+        if ext == ".pdf":
+            r = subprocess.run(["pdftotext", "-layout", "-enc", "UTF-8", str(path), "-"], capture_output=True, timeout=180)
+            if r.returncode != 0:
+                raise PkError("The PDF could not be read. It may be damaged or password protected.")
+            text = r.stdout.decode("utf-8", "replace")
+            if len(text.strip()) < 20:
+                raise PkError("No text was found in the PDF. A scanned PDF has pictures of pages, not text.")
+            return text
+        if ext == ".docx":
+            from docx import Document
+            doc = Document(str(path))
+            parts = [p.text for p in doc.paragraphs]
+            for t in doc.tables:
+                parts += [" | ".join(c.text.strip() for c in row.cells) for row in t.rows]
+            return "\n".join(parts)
+        if ext == ".pptx":
+            with zipfile.ZipFile(path) as z:
+                slides = sorted((n for n in z.namelist() if re.fullmatch(r"ppt/slides/slide\d+\.xml", n)), key=lambda n: int(re.findall(r"\d+", n)[-1]))
+                return "\n\n".join(f"Slide {i}\n" + "\n".join(_xml_text(z.read(n), "t")) for i, n in enumerate(slides, 1))
+        if ext == ".xlsx":
+            with zipfile.ZipFile(path) as z:
+                shared = _xml_text(z.read("xl/sharedStrings.xml"), "si") if "xl/sharedStrings.xml" in z.namelist() else []
+                from lxml import etree
+                out = []
+                for n in sorted(x for x in z.namelist() if re.fullmatch(r"xl/worksheets/sheet\d+\.xml", x)):
+                    rows = []
+                    for row in etree.fromstring(z.read(n)).iter("{*}row"):
+                        cells = []
+                        for c in row.iter("{*}c"):
+                            v = c.find("{*}v")
+                            val = "".join(c.itertext()) if v is None else v.text or ""
+                            cells.append(shared[int(val)] if c.get("t") == "s" and val.isdigit() and int(val) < len(shared) else val)
+                        if any(x.strip() for x in cells):
+                            rows.append(" | ".join(cells))
+                    out.append("\n".join(rows))
+                return "\n\n".join(out)
+        if ext in (".html", ".htm"):
+            from bs4 import BeautifulSoup
+            soup = BeautifulSoup(path.read_bytes(), "lxml")
+            for t in soup(["script", "style", "noscript"]):
+                t.decompose()
+            return soup.get_text("\n")
+        if ext in TEXT_TYPES:
+            return path.read_bytes().decode("utf-8", "replace")
+    except PkError:
+        raise
+    except Exception as e:                                    # noqa: BLE001  a damaged file of any type
+        raise PkError(f"The file could not be read ({type(e).__name__}).") from e
+    raise PkError(f"{ext or 'This type of file'} is not supported. Use PDF, Word, PowerPoint, Excel, HTML or a text file.")
+
+
+def tidy(text: str) -> str:
+    text = text.replace("\r\n", "\n").replace("\r", "\n").replace("\x00", "").replace("\x0c", "\n\n")
+    text = re.sub(r"[ \t]+\n", "\n", text)
+    return re.sub(r"\n{3,}", "\n\n", text).strip()[:MAX_TEXT]
+
+
+def split(text: str) -> list[str]:
+    """Passages of about CHUNK characters that end at a paragraph, line or sentence where one is near, each starting
+    a little before the last one ended."""
+    out, i, n = [], 0, len(text)
+    while i < n:
+        end = min(n, i + CHUNK)
+        if end < n:
+            cut = max(text.rfind("\n\n", i + CHUNK // 2, end), text.rfind("\n", i + CHUNK * 2 // 3, end), text.rfind(". ", i + CHUNK * 2 // 3, end) + 1)
+            if cut > i:
+                end = cut
+        piece = text[i:end].strip()
+        if piece:
+            out.append(piece)
+        if end >= n:
+            break
+        i = max(end - OVERLAP, i + 1)
+    return out
+
+
+# ── indexing ──────────────────────────────────────────────────────────────────
+
+def embed(texts: list[str]) -> list[np.ndarray] | None:
+    """Embeddings for these texts, or None when the AI is off or does not answer (the search then uses keywords only)."""
+    if not OPENAI_API_KEY or not texts:
+        return None
+    out: list[np.ndarray] = []
+    try:
+        for i in range(0, len(texts), 64):
+            r = httpx.post("https://api.openai.com/v1/embeddings", timeout=120, headers={"Authorization": f"Bearer {OPENAI_API_KEY}"},
+                           json={"model": PERSONAL_EMBED_MODEL, "input": [t[:8000] for t in texts[i:i + 64]]})
+            r.raise_for_status()
+            out += [np.asarray(d["embedding"], dtype=np.float32) for d in sorted(r.json()["data"], key=lambda d: d["index"])]
+    except (httpx.HTTPError, KeyError, ValueError):
+        return None
+    return out
+
+
+def index(db: Session, s: PkSource) -> None:
+    """Cut the source's text into passages and store them, replacing what was there."""
+    db.execute(delete(PkChunk).where(PkChunk.source_id == s.id))
+    pieces = split(s.text)
+    vecs = embed([f"{s.title}\n{p}" for p in pieces])
+    for i, p in enumerate(pieces):
+        db.add(PkChunk(source_id=s.id, user_id=s.user_id, position=i, text=p, embedding=vecs[i].tobytes() if vecs else None))
+    s.chunks, s.embedded, s.status, s.error, s.updated_at = len(pieces), bool(vecs), "ready", None, now()
+    db.commit()
+
+
+def process(source_id: int) -> None:
+    """Read and index one source, in the background. A failure is written on the source for the person to see."""
+    db = SessionLocal()
+    try:
+        s = db.get(PkSource, source_id)
+        if s is None:
+            return
+        try:
+            if s.kind == "file":
+                s.text = tidy(read_file(DATA_DIR / s.stored, s.filename or s.title))
+            if not s.text.strip():
+                raise PkError("There is no text in it.")
+            index(db, s)
+        except PkError as e:
+            db.rollback()
+            s = db.get(PkSource, source_id)
+            if s is not None:
+                s.status, s.error = "error", str(e)
+                db.commit()
+    except Exception as e:                                    # noqa: BLE001  never leave a source stuck on "indexing"
+        db.rollback()
+        s = db.get(PkSource, source_id)
+        if s is not None:
+            s.status, s.error = "error", f"Indexing stopped ({type(e).__name__})."
+            db.commit()
+    finally:
+        db.close()
+
+
+def start(source_id: int) -> None:
+    threading.Thread(target=process, args=(source_id,), daemon=True).start()
+
+
+# ── hybrid search ─────────────────────────────────────────────────────────────
+
+WORD = re.compile(r"[a-z0-9]+(?:['’][a-z]+)?")
+STOP = set("a an and are as at be but by for from has have how i in is it its of on or that the their this to was what when where which who will with you your".split())
+
+
+def words(text: str) -> list[str]:
+    return [w for w in WORD.findall(text.lower()) if w not in STOP and len(w) > 1]
+
+
+def search(db: Session, user_id: int, question: str, source_ids: list[int] | None, k: int = TOP_K) -> list[dict]:
+    """The passages that best answer the question, from this person's chosen sources. Two rankings, one by keywords
+    (BM25) and one by meaning (cosine over embeddings), merged by reciprocal rank fusion."""
+    q = select(PkChunk, PkSource.title).join(PkSource, PkSource.id == PkChunk.source_id).where(PkChunk.user_id == user_id, PkSource.user_id == user_id)
+    if source_ids:
+        q = q.where(PkChunk.source_id.in_(source_ids))
+    rows = db.execute(q).all()
+    if not rows:
+        return []
+    docs = [words(f"{title} {c.text}") for c, title in rows]
+    qw = words(question)
+    n = len(docs)
+    avg = sum(len(d) for d in docs) / n or 1
+    df = Counter(w for d in docs for w in set(d))
+    bm = []
+    for d in docs:
+        tf = Counter(d)
+        bm.append(sum(math.log(1 + (n - df[w] + 0.5) / (df[w] + 0.5)) * tf[w] * 2.2 / (tf[w] + 1.2 * (0.25 + 0.75 * len(d) / avg)) for w in qw if w in tf))
+    ranks: list[list[int]] = [[i for i in sorted(range(n), key=lambda i: -bm[i]) if bm[i] > 0][:40]]
+    have = [i for i, (c, _) in enumerate(rows) if c.embedding]
+    qv = embed([question]) if have else None
+    if qv:
+        m = np.vstack([np.frombuffer(rows[i][0].embedding, dtype=np.float32) for i in have])
+        sims = (m @ qv[0]) / (np.linalg.norm(m, axis=1) * np.linalg.norm(qv[0]) + 1e-9)
+        ranks.append([have[j] for j in np.argsort(-sims)[:40] if sims[j] > 0.15])
+    score: Counter = Counter()
+    for r in ranks:
+        for pos, i in enumerate(r):
+            score[i] += 1 / (60 + pos)
+    best = [i for i, _ in score.most_common(k)]
+    return [{"source_id": rows[i][0].source_id, "title": rows[i][1], "position": rows[i][0].position, "text": rows[i][0].text} for i in best]
+
+
+SYSTEM = ("You answer questions from a person's own private documents and notes. Use only the numbered passages you are given. "
+          "After each fact, cite the passage it came from as [1], [2]. If the passages do not answer the question, say plainly that "
+          "the selected sources do not cover it, and say what they do cover if that helps. Do not use outside knowledge and do not guess. "
+          "Be direct and concise. Use short paragraphs or a list when it reads better. Answer in the language of the question.")
+
+
+def answer(question: str, passages: list[dict], history: list[dict]) -> str:
+    if not passages:
+        return "I could not find anything about that in the selected sources."
+    if not OPENAI_API_KEY:
+        return "The AI is off on this server, so here are the passages that match best:\n\n" + "\n\n".join(
+            f"[{i}] {p['title']}\n{p['text'][:500]}" for i, p in enumerate(passages[:4], 1))
+    ctx = "\n\n".join(f"[{i}] From “{p['title']}”:\n{p['text']}" for i, p in enumerate(passages, 1))
+    msgs = [{"role": "system", "content": SYSTEM}, *history[-6:], {"role": "user", "content": f"Passages:\n\n{ctx}\n\nQuestion: {question}"}]
+    try:
+        r = httpx.post("https://api.openai.com/v1/chat/completions", timeout=120, headers={"Authorization": f"Bearer {OPENAI_API_KEY}"},
+                       json={"model": PERSONAL_MODEL, "temperature": 0.1, "messages": msgs})
+        r.raise_for_status()
+        return r.json()["choices"][0]["message"]["content"].strip()
+    except (httpx.HTTPError, KeyError) as e:
+        raise PkError(f"The AI did not answer ({type(e).__name__}). Try again in a moment.") from e
+
+
+# ── API: everything below is the signed-in person's own ───────────────────────
+
+def source_dict(s: PkSource, full: bool = False) -> dict:
+    d = {"id": s.id, "kind": s.kind, "title": s.title, "filename": s.filename, "size": s.size, "status": s.status, "error": s.error,
+         "chars": len(s.text or ""), "chunks": s.chunks, "embedded": s.embedded, "created_at": s.created_at, "updated_at": s.updated_at}
+    if full:
+        d["text"] = (s.text or "")[:400_000]
+        d["cut"] = len(s.text or "") > 400_000
+    return d
+
+
+def mine(db: Session, user: User, sid: int) -> PkSource:
+    s = db.get(PkSource, sid)
+    if s is None or s.user_id != user.id:                     # someone else's source looks exactly like one that does not exist
+        raise HTTPException(404, "That source does not exist.")
+    return s
+
+
+def my_chat(db: Session, user: User, cid: int) -> PkChat:
+    c = db.get(PkChat, cid)
+    if c is None or c.user_id != user.id:
+        raise HTTPException(404, "That chat does not exist.")
+    return c
+
+
+@router.get("/sources")
+def sources(user: User = Depends(current_user), db: Session = Depends(get_db)):
+    rows = list(db.scalars(select(PkSource).where(PkSource.user_id == user.id).order_by(PkSource.updated_at.desc())))
+    return {"sources": [source_dict(s) for s in rows], "ai": bool(OPENAI_API_KEY), "max_file_mb": PERSONAL_MAX_FILE_MB,
+            "types": sorted(TYPES), "bytes": sum(s.size for s in rows)}
+
+
+@router.post("/sources/upload")
+async def upload(request: Request, filename: str, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    name = Path(filename).name.strip()[:200] or "file"
+    ext = Path(name).suffix.lower()
+    if ext not in TYPES:
+        raise HTTPException(400, f"{ext or 'This type of file'} is not supported. Use PDF, Word (.docx), PowerPoint (.pptx), Excel (.xlsx), HTML or a text file.")
+    if (db.scalar(select(func.count()).select_from(PkSource).where(PkSource.user_id == user.id)) or 0) >= MAX_SOURCES:
+        raise HTTPException(400, f"A Personal KB holds up to {MAX_SOURCES} sources. Delete one first.")
+    data = await request.body()
+    if not data:
+        raise HTTPException(400, "The file is empty.")
+    if len(data) > PERSONAL_MAX_FILE_MB * 1024 * 1024:
+        raise HTTPException(400, f"The file is larger than {PERSONAL_MAX_FILE_MB} MB.")
+    s = PkSource(user_id=user.id, kind="file", title=Path(name).stem[:200] or name, filename=name, size=len(data),
+                 mime=request.headers.get("x-file-type", "")[:120], status="indexing")
+    db.add(s)
+    db.flush()
+    folder = DATA_DIR / "personal" / str(user.id)
+    folder.mkdir(parents=True, exist_ok=True)
+    s.stored = f"personal/{user.id}/{s.id}{ext}"
+    (DATA_DIR / s.stored).write_bytes(data)
+    db.commit()
+    start(s.id)
+    return source_dict(s)
+
+
+class NoteIn(BaseModel):
+    title: str = ""
+    content: str = ""
+
+
+@router.post("/sources/note")
+def add_note(b: NoteIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    text = tidy(b.content)
+    s = PkSource(user_id=user.id, kind="note", title=b.title.strip()[:200] or "Untitled note", text=text, size=len(text.encode()),
+                 status="indexing" if text else "ready")
+    db.add(s)
+    db.commit()
+    if text:
+        start(s.id)
+    return source_dict(s, full=True)
+
+
+@router.get("/sources/{sid}")
+def source(sid: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    return source_dict(mine(db, user, sid), full=True)
+
+
+class SourceIn(BaseModel):
+    title: str | None = None
+    content: str | None = None
+
+
+@router.put("/sources/{sid}")
+def save_source(sid: int, b: SourceIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    s = mine(db, user, sid)
+    again = False
+    if b.title is not None and b.title.strip() and b.title.strip() != s.title:
+        s.title, again = b.title.strip()[:200], bool(s.text)
+    if b.content is not None:
+        if s.kind != "note":
+            raise HTTPException(400, "Only a note can be edited here. Upload the file again to replace it.")
+        text = tidy(b.content)
+        if text != s.text:
+            s.text, s.size, again = text, len(text.encode()), True
+    s.updated_at = now()
+    if again:
+        if s.text:
+            s.status = "indexing"
+        else:
+            db.execute(delete(PkChunk).where(PkChunk.source_id == s.id))
+            s.chunks, s.status = 0, "ready"
+    db.commit()
+    if again and s.text:
+        start(s.id)
+    return source_dict(s, full=True)
+
+
+@router.post("/sources/{sid}/reindex")
+def reindex(sid: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    s = mine(db, user, sid)
+    s.status, s.error = "indexing", None
+    db.commit()
+    start(s.id)
+    return source_dict(s)
+
+
+@router.delete("/sources/{sid}")
+def remove_source(sid: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    s = mine(db, user, sid)
+    if s.stored:
+        (DATA_DIR / s.stored).unlink(missing_ok=True)
+    db.delete(s)
+    db.commit()
+    return {"ok": True}
+
+
+@router.get("/sources/{sid}/file")
+def original(sid: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    s = mine(db, user, sid)
+    if not s.stored or not (DATA_DIR / s.stored).exists():
+        raise HTTPException(404, "There is no file for this source.")
+    return FileResponse(DATA_DIR / s.stored, filename=s.filename or s.title)
+
+
+def chat_dict(c: PkChat) -> dict:
+    return {"id": c.id, "title": c.title, "updated_at": c.updated_at}
+
+
+def message_dict(m: PkMessage) -> dict:
+    return {"id": m.id, "role": m.role, "content": m.content, "citations": m.citations or [], "source_ids": m.source_ids or [], "at": m.created_at}
+
+
+@router.get("/chats")
+def chats(user: User = Depends(current_user), db: Session = Depends(get_db)):
+    return [chat_dict(c) for c in db.scalars(select(PkChat).where(PkChat.user_id == user.id).order_by(PkChat.updated_at.desc()).limit(100))]
+
+
+@router.get("/chats/{cid}")
+def chat(cid: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    c = my_chat(db, user, cid)
+    return {**chat_dict(c), "messages": [message_dict(m) for m in db.scalars(select(PkMessage).where(PkMessage.chat_id == c.id).order_by(PkMessage.id))]}
+
+
+@router.delete("/chats/{cid}")
+def remove_chat(cid: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    db.delete(my_chat(db, user, cid))
+    db.commit()
+    return {"ok": True}
+
+
+class AskIn(BaseModel):
+    question: str
+    source_ids: list[int] = []        # empty: every source
+    chat_id: int | None = None
+
+
+@router.post("/ask")
+def ask(b: AskIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    question = b.question.strip()[:4000]
+    if not question:
+        raise HTTPException(400, "Type a question.")
+    ids = list(db.scalars(select(PkSource.id).where(PkSource.user_id == user.id, PkSource.id.in_(b.source_ids)))) if b.source_ids else []
+    if b.source_ids and not ids:
+        raise HTTPException(400, "Pick at least one source to answer from.")
+    c = my_chat(db, user, b.chat_id) if b.chat_id else None
+    past = [message_dict(m) for m in db.scalars(select(PkMessage).where(PkMessage.chat_id == c.id).order_by(PkMessage.id))] if c else []
+    last = next((m["content"] for m in reversed(past) if m["role"] == "user"), "")
+    passages = search(db, user.id, f"{last} {question}" if last and len(words(question)) < 4 else question, ids or None)   # a short follow-up leans on the question before it
+    try:
+        text = answer(question, passages, [{"role": m["role"], "content": m["content"]} for m in past])
+    except PkError as e:
+        raise HTTPException(502, str(e)) from e
+    used = sorted({int(n) for n in re.findall(r"\[(\d+)\]", text) if 0 < int(n) <= len(passages)})
+    cites = [{"n": n, "source_id": passages[n - 1]["source_id"], "title": passages[n - 1]["title"], "snippet": passages[n - 1]["text"][:700]} for n in used]
+    if c is None:
+        c = PkChat(user_id=user.id, title=question[:80])
+        db.add(c)
+        db.flush()
+    db.add(PkMessage(chat_id=c.id, user_id=user.id, role="user", content=question, source_ids=ids))
+    reply = PkMessage(chat_id=c.id, user_id=user.id, role="assistant", content=text, citations=cites, source_ids=ids)
+    db.add(reply)
+    c.updated_at = now()
+    db.commit()
+    return {"chat": chat_dict(c), "message": message_dict(reply)}

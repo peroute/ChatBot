@@ -1,5 +1,5 @@
 "use client";
-import { ArrowRight, BookOpenCheck, Bot, CheckCircle2, Globe, ListChecks, LogOut, Maximize2, Rocket } from "lucide-react";
+import { ArrowRight, BookOpenCheck, Bot, CheckCircle2, Globe, ListChecks, Lock, LogOut, Maximize2, Rocket } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import type { ReactNode } from "react";
@@ -42,8 +42,9 @@ export default function AllHome() {
           <div className="flex size-7 items-center justify-center rounded-lg bg-brand"><BookOpenCheck className="size-4" /></div>
           <span className="text-[15px] font-semibold tracking-tight">KB Curation</span>
           <span className="ml-2 rounded-full bg-white/10 px-2.5 py-0.5 text-xs text-neutral-300">All knowledge bases</span>
-          {d && <span className="ml-auto text-[13px] text-neutral-300">{d.user}</span>}
-          <button onClick={logout} className={cn("flex items-center gap-1.5 rounded-lg px-2 py-1 text-[13px] text-neutral-300 hover:bg-white/10 hover:text-white", !d && "ml-auto")}>
+          <Link href="/personal" className="ml-auto flex items-center gap-1.5 rounded-lg px-2 py-1 text-[13px] text-neutral-300 hover:bg-white/10 hover:text-white"><Lock className="size-3.5" /> Personal KB</Link>
+          {d && <span className="text-[13px] text-neutral-300">{d.user}</span>}
+          <button onClick={logout} className="flex items-center gap-1.5 rounded-lg px-2 py-1 text-[13px] text-neutral-300 hover:bg-white/10 hover:text-white">
             <LogOut className="size-3.5" /> Sign out
           </button>
         </div>
@@ -68,6 +69,14 @@ export default function AllHome() {
             <div className="mt-6 grid gap-4 lg:grid-cols-2 xl:grid-cols-3">
               {d.kbs.map((k) => <KbCard key={k.key} k={k} admin={d.is_admin} />)}
             </div>
+            <Link href="/personal" className="group mt-4 flex items-center gap-4 rounded-2xl border border-line bg-white p-4 hover:border-neutral-300">
+              <span className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-ink text-white"><Lock className="size-4" /></span>
+              <span className="min-w-0 flex-1">
+                <span className="block text-base font-semibold group-hover:underline">Personal KB</span>
+                <span className="block text-sm text-muted">Your own files and notes, private to you. Upload PDFs, Word files and more, then ask questions and get answers only from them.</span>
+              </span>
+              <ArrowRight className="size-4 shrink-0 text-neutral-400" />
+            </Link>
             <div className="mb-3 mt-10 flex items-end justify-between gap-4">
               <div>
                 <h2 className="text-lg font-semibold tracking-tight">Knowledge Map</h2>
