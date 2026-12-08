@@ -9,7 +9,9 @@ another person's sources.
 from __future__ import annotations
 
 import math
+import queue
 import re
+import shutil
 import subprocess
 import threading
 import zipfile
@@ -35,6 +37,7 @@ MAX_SOURCES = 300
 MAX_TEXT = 2_000_000              # characters kept from one source
 CHUNK, OVERLAP = 1100, 150
 TOP_K = 8
+MAX_UNZIPPED = 150 * 1024 * 1024  # one part of a .pptx or .xlsx, unpacked: beyond this it is refused, not read
 TEXT_TYPES = {".txt", ".md", ".markdown", ".csv", ".tsv", ".json", ".log", ".rtf", ".xml", ".yaml", ".yml"}
 TYPES = {".pdf", ".docx", ".pptx", ".xlsx", ".html", ".htm"} | TEXT_TYPES
 
@@ -49,6 +52,13 @@ def _xml_text(data: bytes, tag: str) -> list[str]:
     from lxml import etree
     root = etree.fromstring(data)
     return [t for t in ("".join(e.itertext()) for e in root.iter() if etree.QName(e).localname == tag) if t.strip()]
+
+
+def _member(z: zipfile.ZipFile, name: str) -> bytes:
+    """One file out of an Office document, refused when it unpacks to something huge (a zip bomb)."""
+    if z.getinfo(name).file_size > MAX_UNZIPPED:
+        raise PkError("The file is too large to read once unpacked.")
+    return z.read(name)
 
 
 def read_file(path: Path, name: str) -> str:
@@ -73,15 +83,15 @@ def read_file(path: Path, name: str) -> str:
         if ext == ".pptx":
             with zipfile.ZipFile(path) as z:
                 slides = sorted((n for n in z.namelist() if re.fullmatch(r"ppt/slides/slide\d+\.xml", n)), key=lambda n: int(re.findall(r"\d+", n)[-1]))
-                return "\n\n".join(f"Slide {i}\n" + "\n".join(_xml_text(z.read(n), "t")) for i, n in enumerate(slides, 1))
+                return "\n\n".join(f"Slide {i}\n" + "\n".join(_xml_text(_member(z, n), "t")) for i, n in enumerate(slides, 1))
         if ext == ".xlsx":
             with zipfile.ZipFile(path) as z:
-                shared = _xml_text(z.read("xl/sharedStrings.xml"), "si") if "xl/sharedStrings.xml" in z.namelist() else []
+                shared = _xml_text(_member(z, "xl/sharedStrings.xml"), "si") if "xl/sharedStrings.xml" in z.namelist() else []
                 from lxml import etree
                 out = []
                 for n in sorted(x for x in z.namelist() if re.fullmatch(r"xl/worksheets/sheet\d+\.xml", x)):
                     rows = []
-                    for row in etree.fromstring(z.read(n)).iter("{*}row"):
+                    for row in etree.fromstring(_member(z, n)).iter("{*}row"):
                         cells = []
                         for c in row.iter("{*}c"):
                             v = c.find("{*}v")
@@ -189,8 +199,44 @@ def process(source_id: int) -> None:
         db.close()
 
 
+# One worker reads and indexes sources, one at a time. Two runs on the same source can then never overlap (which left
+# old passages behind), and a burst of uploads holds one database connection, not one each.
+_queue: "queue.Queue[int]" = queue.Queue()
+_waiting: set[int] = set()
+_lock = threading.Lock()
+
+
 def start(source_id: int) -> None:
-    threading.Thread(target=process, args=(source_id,), daemon=True).start()
+    with _lock:
+        if source_id in _waiting:                             # already queued: that run will read the latest text
+            return
+        _waiting.add(source_id)
+    _queue.put(source_id)
+
+
+def _worker() -> None:
+    while True:
+        sid = _queue.get()
+        with _lock:
+            _waiting.discard(sid)                             # a save from here on queues it again
+        try:
+            process(sid)
+        except Exception:                                     # noqa: BLE001  process records its own failures; never let the worker die
+            pass
+
+
+def start_background() -> None:
+    """Start the worker, and queue again whatever a restart interrupted."""
+    with SessionLocal() as db:
+        stuck = list(db.scalars(select(PkSource.id).where(PkSource.status == "indexing").order_by(PkSource.id)))
+    threading.Thread(target=_worker, daemon=True).start()
+    for sid in stuck:
+        start(sid)
+
+
+def forget_user(user_id: int) -> None:
+    """Remove a deleted person's uploaded files (their rows go with the user)."""
+    shutil.rmtree(DATA_DIR / "personal" / str(user_id), ignore_errors=True)
 
 
 # ── hybrid search ─────────────────────────────────────────────────────────────
@@ -225,6 +271,9 @@ def search(db: Session, user_id: int, question: str, source_ids: list[int] | Non
     have = [i for i, (c, _) in enumerate(rows) if c.embedding]
     qv = embed([question]) if have else None
     if qv:
+        dim = qv[0].shape[0] * 4                              # passages embedded with another model are left to the keyword ranking
+        have = [i for i in have if len(rows[i][0].embedding) == dim]
+    if qv and have:
         m = np.vstack([np.frombuffer(rows[i][0].embedding, dtype=np.float32) for i in have])
         sims = (m @ qv[0]) / (np.linalg.norm(m, axis=1) * np.linalg.norm(qv[0]) + 1e-9)
         ranks.append([have[j] for j in np.argsort(-sims)[:40] if sims[j] > 0.15])
@@ -255,15 +304,15 @@ def answer(question: str, passages: list[dict], history: list[dict]) -> str:
                        json={"model": PERSONAL_MODEL, "temperature": 0.1, "messages": msgs})
         r.raise_for_status()
         return r.json()["choices"][0]["message"]["content"].strip()
-    except (httpx.HTTPError, KeyError) as e:
+    except (httpx.HTTPError, KeyError, IndexError, ValueError, AttributeError) as e:
         raise PkError(f"The AI did not answer ({type(e).__name__}). Try again in a moment.") from e
 
 
 # ── API: everything below is the signed-in person's own ───────────────────────
 
-def source_dict(s: PkSource, full: bool = False) -> dict:
+def source_dict(s: PkSource, full: bool = False, chars: int | None = None) -> dict:
     d = {"id": s.id, "kind": s.kind, "title": s.title, "filename": s.filename, "size": s.size, "status": s.status, "error": s.error,
-         "chars": len(s.text or ""), "chunks": s.chunks, "embedded": s.embedded, "created_at": s.created_at, "updated_at": s.updated_at}
+         "chars": len(s.text or "") if chars is None else chars, "chunks": s.chunks, "embedded": s.embedded, "created_at": s.created_at, "updated_at": s.updated_at}
     if full:
         d["text"] = (s.text or "")[:400_000]
         d["cut"] = len(s.text or "") > 400_000
@@ -286,9 +335,11 @@ def my_chat(db: Session, user: User, cid: int) -> PkChat:
 
 @router.get("/sources")
 def sources(user: User = Depends(current_user), db: Session = Depends(get_db)):
-    rows = list(db.scalars(select(PkSource).where(PkSource.user_id == user.id).order_by(PkSource.updated_at.desc())))
-    return {"sources": [source_dict(s) for s in rows], "ai": bool(OPENAI_API_KEY), "max_file_mb": PERSONAL_MAX_FILE_MB,
-            "types": sorted(TYPES), "bytes": sum(s.size for s in rows)}
+    from sqlalchemy.orm import defer
+    rows = db.execute(select(PkSource, func.length(PkSource.text)).options(defer(PkSource.text))    # the list is polled: never pull the texts
+                      .where(PkSource.user_id == user.id).order_by(PkSource.updated_at.desc())).all()
+    return {"sources": [source_dict(s, chars=n or 0) for s, n in rows], "ai": bool(OPENAI_API_KEY), "max_file_mb": PERSONAL_MAX_FILE_MB,
+            "types": sorted(TYPES), "bytes": sum(s.size for s, _ in rows)}
 
 
 @router.post("/sources/upload")
@@ -299,11 +350,15 @@ async def upload(request: Request, filename: str, user: User = Depends(current_u
         raise HTTPException(400, f"{ext or 'This type of file'} is not supported. Use PDF, Word (.docx), PowerPoint (.pptx), Excel (.xlsx), HTML or a text file.")
     if (db.scalar(select(func.count()).select_from(PkSource).where(PkSource.user_id == user.id)) or 0) >= MAX_SOURCES:
         raise HTTPException(400, f"A Personal KB holds up to {MAX_SOURCES} sources. Delete one first.")
-    data = await request.body()
+    limit, parts, got = PERSONAL_MAX_FILE_MB * 1024 * 1024, [], 0
+    async for piece in request.stream():                      # stop reading at the limit instead of holding a huge body
+        got += len(piece)
+        if got > limit:
+            raise HTTPException(400, f"The file is larger than {PERSONAL_MAX_FILE_MB} MB.")
+        parts.append(piece)
+    data = b"".join(parts)
     if not data:
         raise HTTPException(400, "The file is empty.")
-    if len(data) > PERSONAL_MAX_FILE_MB * 1024 * 1024:
-        raise HTTPException(400, f"The file is larger than {PERSONAL_MAX_FILE_MB} MB.")
     s = PkSource(user_id=user.id, kind="file", title=Path(name).stem[:200] or name, filename=name, size=len(data),
                  mime=request.headers.get("x-file-type", "")[:120], status="indexing")
     db.add(s)

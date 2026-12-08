@@ -1,13 +1,15 @@
 """KB Curation API."""
 from __future__ import annotations
 
+import time
+import threading
 import json
 import re
 import secrets
 from contextlib import asynccontextmanager
 from datetime import timedelta
 
-from fastapi import APIRouter, Cookie, Depends, FastAPI, HTTPException, Query, Response
+from fastapi import APIRouter, Cookie, Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from sqlalchemy import delete, func, select
@@ -102,6 +104,7 @@ async def lifespan(_: FastAPI):
     # pipeline.start_background()
     servicenow.start_background()
     chatbot_kb.start_background()   # watches the chatbot's Word document, when a link is configured
+    personal.start_background()     # indexes Personal KB sources, and picks up any a restart interrupted
     yield
 
 
@@ -136,12 +139,37 @@ class PasswordIn(BaseModel):
     new: str
 
 
+LOGIN_TRIES, LOGIN_WINDOW = 8, 600          # wrong passwords allowed per name and per address, in this many seconds
+_login_fails: dict[str, list[float]] = {}
+_login_lock = threading.Lock()
+
+
+def _login_blocked(keys: list[str]) -> bool:
+    cut = time.time() - LOGIN_WINDOW
+    with _login_lock:
+        for k in list(_login_fails):
+            _login_fails[k] = [t for t in _login_fails[k] if t > cut]
+            if not _login_fails[k]:
+                del _login_fails[k]
+        return any(len(_login_fails.get(k, [])) >= LOGIN_TRIES for k in keys)
+
+
 @app.post("/api/login")
-def login(b: LoginIn, response: Response, db: Session = Depends(get_db)):
+def login(b: LoginIn, request: Request, response: Response, db: Session = Depends(get_db)):
+    # behind nginx the last X-Forwarded-For entry is the one nginx added itself: the real caller, not something they typed
+    ip = (request.headers.get("x-forwarded-for") or (request.client.host if request.client else "")).split(",")[-1].strip()
+    keys = [f"name:{b.name.strip().lower()}", f"ip:{ip}"]
+    if _login_blocked(keys):                                  # checked before the password, so guessing stops costing CPU too
+        raise HTTPException(429, "Too many wrong passwords. Wait 10 minutes and try again.")
     user = find_user(db, b.name)
     ok = verify_password(b.password, user.password_hash if user else DUMMY_HASH)
     if not (user and ok):
+        with _login_lock:
+            for k in keys:
+                _login_fails.setdefault(k, []).append(time.time())
         raise HTTPException(401, "Wrong name or password")
+    with _login_lock:
+        _login_fails.pop(keys[0], None)
     token = secrets.token_urlsafe(32)
     db.add(LoginSession(token_hash=token_hash(token), user_id=user.id, expires_at=now() + SESSION_LIFE))
     db.commit()
@@ -1078,8 +1106,10 @@ def delete_user(uid: int, me: User = Depends(require_admin), db: Session = Depen
     if u.id == me.id:
         raise HTTPException(400, "You can't delete yourself.")
     db.execute(delete(LoginSession).where(LoginSession.user_id == u.id))  # signed out everywhere
+    uid_gone = u.id
     db.delete(u)
     db.commit()
+    personal.forget_user(uid_gone)                            # their Personal KB files go with them
     return {"ok": True}
 
 

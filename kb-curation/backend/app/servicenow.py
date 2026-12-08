@@ -276,6 +276,15 @@ def import_kb(db: Session, bot: Chatbot, kb: dict, actor: str) -> dict:
                 a.p_stage, a.p_kind, a.p_reason = "review", "servicenow", "Changed in ServiceNow"
             elif (title, text) != (a.title, a.content) or (status == "retired") != (a.status == "retired"):
                 handled = False                               # something else is waiting on it: offer this change again next import
+            # ServiceNow can always make an article more restricted, even one edited here: an article that lost
+            # "Public view" there must not stay visible to the chatbot. Lifting the flag is left to a person.
+            if INTERNAL in import_flags(main) and INTERNAL not in (a.labels or []):
+                a.labels = [*(a.labels or []), INTERNAL]
+                log(db, a, "servicenow_changed", actor, state=status, title=title, note="Marked Internal only in ServiceNow")
+                if a.status in RELEASED:
+                    a.revision += 1                           # a release must show it
+                    _to_chatbot(db, a, actor)
+            a.sn_template, a.valid_to = main.get("template"), main.get("valid_to")
             if (a.sn_content, a.sn_state) != (text, main.get("state")):
                 log(db, a, "servicenow_changed", actor, state=status, title=title, content=text)
             a.sn_content, a.sn_state = text, main.get("state")   # the "ServiceNow original" is always the latest ServiceNow text
@@ -548,17 +557,66 @@ def _articles_for(db: Session, link: SnLink) -> list[SnArticle]:
     return list(db.scalars(q.order_by(SnArticle.id)))
 
 
+FETCH_SECONDS = 60                 # one page, redirects included: a page that drips bytes must not hold up every other check
+FETCH_BYTES = 8 * 1024 * 1024
+
+
+def public_address(url: str) -> bool:
+    """True when the address is on the public internet. Links must never reach this server's own network
+    (localhost, private ranges, cloud metadata), directly or through a redirect."""
+    import ipaddress
+    import socket
+    from urllib.parse import urlsplit
+    host = urlsplit(url).hostname or ""
+    if not host or host.lower() in ("localhost",) or host.lower().endswith((".localhost", ".local", ".internal")):
+        return False
+    try:
+        infos = socket.getaddrinfo(host, None)
+    except OSError:
+        return True                                           # does not resolve: the fetch itself reports that
+    for info in infos:
+        ip = ipaddress.ip_address(info[4][0].split("%")[0])
+        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast or ip.is_unspecified:
+            return False
+    return True
+
+
 def _fetch(url: str) -> dict:
-    with httpx.Client(follow_redirects=True, timeout=30, headers={"User-Agent": USER_AGENT}) as c:
-        r = c.get(url)
-    if r.status_code >= 400:
-        raise SnError(f"The page answered HTTP {r.status_code}")
-    if "html" not in r.headers.get("content-type", ""):
-        raise SnError(f"Not a web page ({r.headers.get('content-type', 'unknown type').split(';')[0]})")
-    d = extract(r.text, str(r.url))
+    from urllib.parse import urljoin
+    deadline = time.monotonic() + FETCH_SECONDS
+    with httpx.Client(follow_redirects=False, timeout=30, headers={"User-Agent": USER_AGENT}) as c:
+        for _ in range(8):                                    # follow redirects by hand, checking each address
+            if not public_address(url):
+                raise SnError("That address is not on the public internet")
+            with c.stream("GET", url) as r:
+                if r.status_code in (301, 302, 303, 307, 308) and r.headers.get("location"):
+                    url = urljoin(url, r.headers["location"])
+                    continue
+                if r.status_code >= 400:
+                    raise SnError(f"The page answered HTTP {r.status_code}")
+                ctype = r.headers.get("content-type", "")
+                if "html" not in ctype:
+                    raise SnError(f"Not a web page ({(ctype or 'unknown type').split(';')[0]})")
+                body = b""
+                for chunk in r.iter_bytes():
+                    body += chunk
+                    if len(body) > FETCH_BYTES:
+                        raise SnError("The page is too large to read")
+                    if time.monotonic() > deadline:
+                        raise SnError("The page took too long to load")
+                final, enc = str(r.url), r.encoding or "utf-8"
+            break
+        else:
+            raise SnError("Too many redirects")
+    try:
+        html = body.decode(enc, "replace")
+    except LookupError:
+        html = body.decode("utf-8", "replace")
+    r_url = final
+    d = extract(html, r_url)
     if not d["sections"]:
         raise SnError("No readable content on the page")
-    return {"title": d["title"], "text": d["text"], "hash": d["hash"], "final": str(r.url)}
+    return {"title": d["title"], "text": d["text"], "hash": d["hash"], "final": r_url}
 
 
 def apply_decisions(db: Session, link: SnLink, ev: SnLinkEvent, decisions: list[dict], sent: dict[int, str] | None = None) -> list[dict]:
@@ -802,6 +860,8 @@ def add_link(db: Session, bot: Chatbot, category_id: int, url: str, actor: str, 
     c = canon(url or "")
     if not c or c.startswith(("http://localhost", "http://127.")):
         raise SnError("Enter the full web address, starting with https://")
+    if not public_address(c):
+        raise SnError("That address is not on the public internet, so it cannot be watched.")
     cat = db.get(SnCategory, category_id)
     if cat is None or cat.chatbot_id != bot.id:
         raise SnError("That category does not exist.")

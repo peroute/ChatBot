@@ -26,7 +26,7 @@ export default function PersonalPage() {
 
 function Personal() {
   const toast = useToast();
-  const list = useApi<Sources>("/api/personal/sources", 3000);          // light, and it shows a file moving from reading to ready
+  const list = useApi<Sources>("/api/personal/sources");
   const chats = useApi<Chat[]>("/api/personal/chats");
   const me = useApi<{ name: string }>("/api/me");
   const [off, setOff] = useState<Set<number>>(new Set());          // sources left out of answers
@@ -44,6 +44,27 @@ function Personal() {
 
   const all = useMemo(() => list.data?.sources ?? [], [list.data]);
   useEffect(() => { end.current?.scrollIntoView({ behavior: "smooth", block: "end" }); }, [msgs, asking]);
+  const reading = all.some((s) => s.status === "indexing");
+  const reloadList = list.reload;
+  useEffect(() => {                                              // refresh only while a source is being read
+    if (!reading) return;
+    const t = setInterval(reloadList, 2500);
+    return () => clearInterval(t);
+  }, [reading, reloadList]);
+
+  // unsaved text in the open note: ask before it is thrown away
+  const dirty = useRef(false);
+  const show = (next: { id: number; snippet?: string } | "new-note" | null) => {
+    if (dirty.current && !window.confirm("Discard the changes you have not saved?")) return false;
+    dirty.current = false;
+    setOpen(next);
+    return true;
+  };
+  useEffect(() => {
+    const warn = (e: BeforeUnloadEvent) => { if (dirty.current) e.preventDefault(); };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, []);
 
   const ready = all.filter((s) => s.status === "ready" && s.chunks > 0);
   const picked = ready.filter((s) => !off.has(s.id));
@@ -71,12 +92,14 @@ function Personal() {
   };
 
   const loadChat = async (id: number) => {
+    if (asking) return;                                          // the answer on its way belongs to the chat that is open
     try {
       const c = await api<{ messages: Msg[] }>(`/api/personal/chats/${id}`);
-      setChatId(id); setMsgs(c.messages); setHistory(false); setOpen(null);
+      if (!show(null)) return;
+      setChatId(id); setMsgs(c.messages); setHistory(false);
     } catch (e) { toast((e as Error).message, true); }
   };
-  const newChat = () => { setChatId(null); setMsgs([]); setHistory(false); setOpen(null); };
+  const newChat = () => { if (asking || !show(null)) return; setChatId(null); setMsgs([]); setHistory(false); };
   const dropChat = async (id: number) => {
     if (!window.confirm("Delete this chat? This cannot be undone.")) return;
     try { await api(`/api/personal/chats/${id}`, { method: "DELETE" }); if (id === chatId) newChat(); chats.reload(); } catch (e) { toast((e as Error).message, true); }
@@ -85,7 +108,8 @@ function Personal() {
     const q = question.trim();
     if (!q || asking) return;
     if (!picked.length) { toast(ready.length ? "Tick at least one source to answer from." : "Add a file or a note first.", true); return; }
-    setQuestion(""); setAsking(true); setOpen(null);
+    if (!show(null)) return;
+    setQuestion(""); setAsking(true);
     setMsgs((m) => [...m, { id: -Date.now(), role: "user", content: q, citations: [], source_ids: [] }]);
     try {
       const r = await api<{ chat: Chat; message: Msg }>("/api/personal/ask", { body: { question: q, chat_id: chatId, source_ids: picked.length === ready.length ? [] : picked.map((s) => s.id) } });
@@ -96,7 +120,7 @@ function Personal() {
   return (
     <div className="flex h-full flex-col bg-subtle"
       onDragOver={(e) => { if (e.dataTransfer.types.includes("Files")) { e.preventDefault(); setDrag(true); } }}
-      onDragLeave={(e) => { if (e.currentTarget === e.target) setDrag(false); }}
+      onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDrag(false); }}
       onDrop={(e) => { e.preventDefault(); setDrag(false); if (e.dataTransfer.files.length) upload(e.dataTransfer.files); }}>
       <header className="shrink-0 bg-[#161616] text-white">
         <div className="flex items-center gap-2.5 px-6 py-3.5">
@@ -121,7 +145,7 @@ function Personal() {
             <p className="mt-1 flex items-start gap-1.5 text-xs text-muted"><Lock className="mt-0.5 size-3 shrink-0" /> Private to you. No one else can see, search or ask your sources, admins included.</p>
             <div className="mt-3 grid grid-cols-2 gap-2">
               <Button variant="primary" busy={uploading > 0} onClick={() => file.current?.click()}><Upload className="size-4" /> Upload files</Button>
-              <Button onClick={() => setOpen("new-note")}><NotebookPen className="size-4" /> New note</Button>
+              <Button onClick={() => show("new-note")}><NotebookPen className="size-4" /> New note</Button>
             </div>
             {all.length > 5 && <div className="relative mt-3">
               <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-neutral-400" />
@@ -149,7 +173,7 @@ function Personal() {
                     className={cn("mt-0.5 flex size-[18px] shrink-0 items-center justify-center rounded-md border", !usable ? "border-neutral-200 bg-neutral-100" : off.has(s.id) ? "border-neutral-300 bg-white" : "border-ink bg-ink text-white")}>
                     {usable && !off.has(s.id) && <Check className="size-3" strokeWidth={3} />}
                   </button>
-                  <button className="min-w-0 flex-1 text-left" onClick={() => setOpen({ id: s.id })}>
+                  <button className="min-w-0 flex-1 text-left" onClick={() => show({ id: s.id })}>
                     <span className="flex items-center gap-1.5 text-[13px] font-medium">
                       {s.kind === "note" ? <NotebookPen className="size-3.5 shrink-0 text-amber-600" /> : <FileText className="size-3.5 shrink-0 text-blue-600" />}
                       <span className="truncate">{s.title}</span>
@@ -169,15 +193,17 @@ function Personal() {
 
         {/* chat, or the source that is open */}
         <section className="relative flex min-h-0 flex-col overflow-hidden rounded-2xl border border-line bg-white">
-          {open ? (
+          {open && (
             <SourceView key={open === "new-note" ? "new" : open.id} id={open === "new-note" ? null : open.id} snippet={open === "new-note" ? undefined : open.snippet}
-              onClose={() => setOpen(null)} onSaved={(s) => { list.reload(); setOpen({ id: s.id }); }} onGone={() => { setOpen(null); list.reload(); }} />
-          ) : (
-            <>
+              onDirty={(d) => { dirty.current = d; }}
+              onClose={() => show(null)} onSaved={(s) => { dirty.current = false; list.reload(); setOpen({ id: s.id }); }} onGone={() => { dirty.current = false; setOpen(null); list.reload(); }} />
+          )}
+          {/* the chat stays mounted behind an open source, so it is where you left it when you come back */}
+          <div className={cn("flex min-h-0 flex-1 flex-col", open && "hidden")}>
               <div className="flex items-center gap-2 border-b border-line px-5 py-3">
                 <h2 className="min-w-0 flex-1 truncate text-sm font-semibold">{chatId ? chats.data?.find((c) => c.id === chatId)?.title ?? "Chat" : "Ask your sources"}</h2>
-                <Button size="sm" onClick={() => setHistory((h) => !h)}><History className="size-3.5" /> Chats{chats.data?.length ? ` (${chats.data.length})` : ""}</Button>
-                <Button size="sm" onClick={newChat}><MessageSquarePlus className="size-3.5" /> New chat</Button>
+                <Button size="sm" disabled={asking} onClick={() => setHistory((h) => !h)}><History className="size-3.5" /> Chats{chats.data?.length ? ` (${chats.data.length})` : ""}</Button>
+                <Button size="sm" disabled={asking} onClick={newChat}><MessageSquarePlus className="size-3.5" /> New chat</Button>
               </div>
               {history && (
                 <div className="absolute right-4 top-14 z-20 max-h-[60%] w-80 overflow-y-auto rounded-xl border border-line bg-white p-1 shadow-lg">
@@ -237,8 +263,7 @@ function Personal() {
                   </p>
                 </div>
               </div>
-            </>
-          )}
+          </div>
         </section>
       </div>
       {drag && <div className="pointer-events-none fixed inset-0 z-50 flex items-center justify-center bg-ink/40"><p className="rounded-2xl bg-white px-8 py-6 text-base font-semibold shadow-xl">Drop to add to your Personal KB</p></div>}
@@ -267,10 +292,17 @@ function Answer({ text, cites, onCite }: { text: string; cites: Cite[]; onCite: 
   );
 }
 
-function SourceView({ id, snippet, onClose, onSaved, onGone }: { id: number | null; snippet?: string; onClose: () => void; onSaved: (s: Source) => void; onGone: () => void }) {
+function SourceView({ id, snippet, onClose, onSaved, onGone, onDirty }: { id: number | null; snippet?: string; onClose: () => void; onSaved: (s: Source) => void; onGone: () => void; onDirty: (dirty: boolean) => void }) {
   const toast = useToast();
-  const q = useApi<Source>(id ? `/api/personal/sources/${id}` : null, 4000);
+  const q = useApi<Source>(id ? `/api/personal/sources/${id}` : null);
   const s = q.data;
+  const reloadSource = q.reload;
+  const reading = s?.status === "indexing";
+  useEffect(() => {                                              // refresh only while it is being read
+    if (!reading) return;
+    const t = setInterval(reloadSource, 2500);
+    return () => clearInterval(t);
+  }, [reading, reloadSource]);
   const note = id === null || s?.kind === "note";
   const [title, setTitle] = useState<string | null>(null);
   const [content, setContent] = useState<string | null>(null);
@@ -282,6 +314,7 @@ function SourceView({ id, snippet, onClose, onSaved, onGone }: { id: number | nu
   const t = title ?? s?.title ?? "";
   const body = content ?? s?.text ?? "";
   const dirty = id === null ? !!(t.trim() || body.trim()) : (title !== null && title.trim() !== s?.title) || (content !== null && content !== s?.text);
+  useEffect(() => { onDirty(dirty); return () => onDirty(false); }, [dirty, onDirty]);
   const save = async () => {
     setBusy(true);
     try {
@@ -289,6 +322,7 @@ function SourceView({ id, snippet, onClose, onSaved, onGone }: { id: number | nu
         : await api<Source>(`/api/personal/sources/${id}`, { method: "PUT", body: { title: t, ...(note && content !== null ? { content: body } : {}) } });
       toast(id === null ? "Note added" : "Saved");
       setTitle(null); setContent(null); setEditing(false);
+      if (id !== null) q.setData(r);                              // show what was saved at once, not the copy from before
       onSaved(r);
     } catch (e) { toast((e as Error).message, true); } finally { setBusy(false); }
   };

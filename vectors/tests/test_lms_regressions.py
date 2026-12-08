@@ -46,6 +46,20 @@ class LmsRegressionTests(unittest.TestCase):
                 _require_ingest_token("wrong")
             _require_ingest_token("s3cret")
 
+    def test_a_long_article_is_expanded_whole(self):
+        import main
+        a = "If asked questions about Assignments in Canvas, answer with"
+        b = "If asked questions about Quizzes in Canvas, answer with"
+        chunks = [{"source": "lms-kb.docx", "chunk_index": i, "text": t} for i, t in enumerate([
+            f"{a}\n\nStep 1: open Assignments.", f"{a}\n\nStep 9: set the due date.", "Step 15: publish it.",
+            f"{b}\n\nOpen Quizzes.", f"{a}\n\nA second article with the same opening line."])]
+        with patch.object(main, "_full_kb_chunks", return_value=chunks):
+            out = main._expand_to_articles("lms", [chunks[1]])          # the match is the middle of the long article
+        self.assertEqual([c["chunk_index"] for c in out], [0, 1, 2])
+        with patch.object(main, "_full_kb_chunks", return_value=chunks):
+            out = main._expand_to_articles("lms", [chunks[4]])          # same opening line later on is its own article
+        self.assertEqual([c["chunk_index"] for c in out], [4])
+
 
 if __name__ == "__main__":
     unittest.main()

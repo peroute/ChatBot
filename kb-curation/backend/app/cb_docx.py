@@ -244,6 +244,10 @@ def build(items: list[dict], bullets_as_steps: bool = False) -> bytes:
                 while i < len(lines) and " | " in lines[i] and NOT_A_ROW not in lines[i]:
                     rows.append([c.strip() for c in lines[i].split(" | ")])
                     i += 1
+                if not rows:                                  # looked like a row but is not one (e.g. a zero-width space in it): plain text
+                    _add_text(doc.add_paragraph(), ln)
+                    i += 1
+                    continue
                 width = max(len(r) for r in rows)
                 table = doc.add_table(rows=len(rows), cols=width)
                 for r, row in enumerate(rows):
