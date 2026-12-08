@@ -10,8 +10,8 @@ import { Badge, Button, Card, Empty, ErrorNote, inputCls, Loading, Page, PageHea
 import { ago, cn } from "@/lib/utils";
 
 type Direct = {
-  total: number; chars: number; categories: { name: string; entries: number }[];
-  entries: { id: number; number: string | null; title: string; category: string; state: string; chars: number; excerpt: string }[];
+  total: number; chars: number; external: number; internal: number; categories: { name: string; entries: number }[];
+  entries: { id: number; number: string | null; title: string; category: string; state: string; internal: boolean; chars: number; excerpt: string }[];
   release: { number: number; at: string; by: string } | null;
   state: { feed_on: boolean; feed_ready: boolean; is_admin: boolean };
 };
@@ -32,8 +32,9 @@ function DirectKb() {
   const [q, setQ] = useUrlState<string>("q", "");
   const [pageNo, setPageNo] = useState(1);
   const [busy, setBusy] = useState(false);
-  const all = useApi<Direct>(`/api/chatbots/${bot}/chatbot/direct`);
-  const list = useApi<Direct>(`/api/chatbots/${bot}/chatbot/direct?category=${encodeURIComponent(cat)}&q=${encodeURIComponent(q.trim())}`);
+  const [audience, setAudience] = useUrlState<string>("audience", "external");
+  const all = useApi<Direct>(`/api/chatbots/${bot}/chatbot/direct?audience=${audience}`);
+  const list = useApi<Direct>(`/api/chatbots/${bot}/chatbot/direct?audience=${audience}&category=${encodeURIComponent(cat)}&q=${encodeURIComponent(q.trim())}`);
   const d = all.data;
   const flip = async () => {
     if (!d) return;
@@ -95,10 +96,18 @@ function DirectKb() {
               ))}
             </Card>
             <div className="min-w-0">
-              <div className="relative mb-3">
-                <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-neutral-400" />
-                <input className={cn(inputCls, "pl-9")} placeholder="Search the chatbot KB" value={q} onChange={(e) => { setQ(e.target.value); setPageNo(1); }} />
+              <div className="mb-3 flex items-center gap-2">
+                <div className="relative flex-1">
+                  <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-neutral-400" />
+                  <input className={cn(inputCls, "pl-9")} placeholder="Search the chatbot KB" value={q} onChange={(e) => { setQ(e.target.value); setPageNo(1); }} />
+                </div>
+                <div role="group" aria-label="Audience" className="flex h-9 shrink-0 items-center rounded-[10px] border border-line bg-white p-0.5 text-[13px] font-medium">
+                  {([["external", `External (${d.external})`], ["internal", `Internal only (${d.internal})`], ["all", "Everything"]] as const).map(([v, l]) => (
+                    <button key={v} onClick={() => { setAudience(v); setCat(""); setPageNo(1); }} className={cn("h-full rounded-lg px-3 transition-colors", audience === v ? "bg-ink text-white" : "text-neutral-600 hover:bg-neutral-100")}>{l}</button>
+                  ))}
+                </div>
               </div>
+              {audience !== "external" && <p className="mb-3 rounded-xl border border-orange-200 bg-orange-50 px-4 py-2 text-[13px] text-orange-900">Internal only articles are in the release but are never given to the chatbot.</p>}
               {!list.data ? <Loading /> : rows.length === 0 ? (
                 <Card><Empty icon={<Search className="size-5" />} title="No entries">{q ? "Try another search." : "Nothing in this category."}</Empty></Card>
               ) : (
@@ -109,6 +118,7 @@ function DirectKb() {
                         <p className="flex flex-wrap items-center gap-2 text-sm font-medium">
                           {e.title}
                           {e.state !== "Published" && <Badge tone="amber">{e.state}</Badge>}
+                          {e.internal && <Badge tone="orange">Internal only, not given to the chatbot</Badge>}
                         </p>
                         <p className="mt-0.5 text-xs text-muted">{e.category} · {e.number ?? "No number"} · {e.chars.toLocaleString()} characters</p>
                         <p className="mt-1.5 line-clamp-2 text-[13px] text-neutral-600">{e.excerpt}</p>

@@ -110,6 +110,19 @@ def overview(bot: Chatbot = Depends(get_bot), cats: set[int] | None = Depends(bo
     }
 
 
+@router.get("/api/graph")
+def graph_all(user: User = Depends(current_user), db: Session = Depends(get_db)):
+    """The Knowledge Map of every knowledge base this person can open."""
+    from . import graph
+    return graph.all_graph(db, user)
+
+
+@router.get("/api/chatbots/{key}/graph")
+def graph_one(bot: Chatbot = Depends(get_bot), cats: set[int] | None = Depends(bot_cats), db: Session = Depends(get_db)):
+    from . import graph
+    return {"generated_at": now(), "kbs": [graph.kb_graph(db, bot, cats)]}
+
+
 @router.get("/api/home")
 def overview(user: User = Depends(current_user), db: Session = Depends(get_db)):
     """The home page for all knowledge bases together."""
@@ -289,7 +302,7 @@ def event_detail(eid: int, user: User = Depends(current_user), db: Session = Dep
 
 @router.get("/api/chatbots/{key}/servicenow/articles")
 def articles(status: str = "queue", category: int | None = None, sub: bool = True, q: str | None = None, flag: str | None = None,
-             kind: str | None = None, offset: int = 0, limit: int = 200, bot: Chatbot = Depends(get_bot), mine: set[int] | None = Depends(bot_cats),
+             audience: str | None = None, kind: str | None = None, offset: int = 0, limit: int = 200, bot: Chatbot = Depends(get_bot), mine: set[int] | None = Depends(bot_cats),
              db: Session = Depends(get_db)):
     cats = cat_map(db, bot.id)
     want = set(sn.descendants(db, category) if sub else [category]) if category else None
@@ -305,6 +318,8 @@ def articles(status: str = "queue", category: int | None = None, sub: bool = Tru
         if want is not None and s["category_id"] not in want:
             continue
         if flag and flag not in (a.labels or []):
+            continue
+        if audience in ("internal", "external") and (audience == "internal") != (sn.INTERNAL in (a.labels or [])):
             continue
         if kind and (a.p_kind or "") != kind:
             continue

@@ -11,7 +11,7 @@ const nextConfig: NextConfig = {
   env: { NEXT_PUBLIC_BASE_PATH: basePath ?? "" },
   // Previous architecture, hidden for now: its pages send you to ServiceNow. Drop a name from the list to bring a page back.
   async redirects() {
-    const bot = ":bot((?!login$)[^/.]+)"; // a chatbot key: never /login, never a file like favicon.ico
+    const bot = ":bot((?!login$|map$)[^/.]+)"; // a chatbot key: never /login or /map (all knowledge bases), never a file like favicon.ico
     return [
       { source: `/${bot}`, destination: "/:bot/servicenow", permanent: false },
       { source: `/${bot}/:old(sources|pages|changes|scope|review|publish|kb|document)`, destination: "/:bot/servicenow", permanent: false },

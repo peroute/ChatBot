@@ -427,12 +427,12 @@ def feed_state(bot: Chatbot = Depends(get_bot), user: User = Depends(current_use
 
 
 @router.get("/api/chatbots/{key}/chatbot/direct")
-def direct_kb(category: str = "", q: str = "", bot: Chatbot = Depends(get_bot), user: User = Depends(current_user), db: Session = Depends(get_db)):
+def direct_kb(category: str = "", q: str = "", audience: str = "external", bot: Chatbot = Depends(get_bot), user: User = Depends(current_user), db: Session = Depends(get_db)):
     """The Chatbot KB page of a chatbot that reads the knowledge base itself: exactly what the live chatbot was given."""
     if not bot.direct_feed:
         raise HTTPException(404, "This chatbot has a chatbot knowledge base of its own.")
     v = sn.latest(db, bot)
-    return {**cb.direct_kb(v, category, q), "state": {**cb.source_state(db, bot), "is_admin": bool(user.is_admin)},
+    return {**cb.direct_kb(v, category, q, audience), "state": {**cb.source_state(db, bot), "is_admin": bool(user.is_admin)},
             "release": {"number": v.number, "at": v.created_at.isoformat(), "by": v.created_by} if v else None}
 
 

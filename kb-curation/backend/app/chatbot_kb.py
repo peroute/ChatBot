@@ -609,13 +609,14 @@ def check_document(db: Session, bot: Chatbot, actor: str = "Chatbot document", f
 
 # ── a chatbot that reads the knowledge base itself (Chatbot.direct_feed) ──────────────────────────────────────────
 
-def direct_items(v: SnVersion | None) -> list[dict]:
+def direct_items(v: SnVersion | None, internal: bool = False) -> list[dict]:
     """What the live chatbot gets from a release: every article students may see (Published or Pending retirement,
-    and not Internal only), text only, in release order."""
+    and not Internal only), text only, in release order. `internal` gives the other side instead: the Internal only
+    articles of the release, which the chatbot is never given."""
     out = []
     for it in (v.items if v else []):
         labels = it.get("labels") or []
-        if not labels or labels[0] not in DIRECT_STATES or INTERNAL in labels:
+        if not labels or labels[0] not in DIRECT_STATES or (INTERNAL in labels) != internal:
             continue
         text = "\n".join(ln for ln in (it.get("content") or "").split("\n") if not IMG.match(ln.strip())).strip()
         if text:
@@ -624,20 +625,26 @@ def direct_items(v: SnVersion | None) -> list[dict]:
     return out
 
 
-def direct_kb(v: SnVersion | None, category: str = "", q: str = "") -> dict:
+def direct_kb(v: SnVersion | None, category: str = "", q: str = "", audience: str = "external") -> dict:
     """The chatbot's knowledge base as a page can show it: the entries of the release the live chatbot reads, by
-    category, with a search over titles and text."""
-    items = direct_items(v)
+    category, with a search over titles and text. audience "internal" lists the Internal only articles the chatbot
+    is not given; "all" lists both, each marked."""
+    given, kept = direct_items(v), direct_items(v, internal=True)
+    for it in given:
+        it["internal"] = False
+    for it in kept:
+        it["internal"] = True
+    items = kept if audience == "internal" else sorted(given + kept, key=lambda it: (it["category"], it["number"] or "")) if audience == "all" else given
     cats: dict[str, int] = {}
     for it in items:
         cats[it["category"]] = cats.get(it["category"], 0) + 1
     words = [w for w in q.lower().split() if w]
     rows = [it for it in items if (not category or it["category"] == category)
             and all(w in (it["title"] + " " + (it["number"] or "") + " " + it["content"]).lower() for w in words)]
-    return {"total": len(items), "chars": sum(len(it["content"]) for it in items),
+    return {"total": len(items), "chars": sum(len(it["content"]) for it in items), "external": len(given), "internal": len(kept),
             "categories": [{"name": n, "entries": c} for n, c in cats.items()],
             "entries": [{"id": it["entry_id"], "number": it["number"], "title": it["title"], "category": it["category"], "state": it["state"],
-                         "chars": len(it["content"]), "excerpt": " ".join(it["content"].split())[:260]} for it in rows]}
+                         "internal": it["internal"], "chars": len(it["content"]), "excerpt": " ".join(it["content"].split())[:260]} for it in rows]}
 
 
 def direct_document(v: SnVersion) -> bytes:

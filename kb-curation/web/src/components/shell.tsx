@@ -1,5 +1,5 @@
 "use client";
-import { BookOpenCheck, ChartColumn, Check, ChevronDown, ChevronsUpDown, GitCompareArrows, Globe, History, Info, Link2, ListChecks, LogOut, Plus, Rocket, Settings, UserRound, Users, Bot as BotIcon, LayoutDashboard, LayoutGrid } from "lucide-react";
+import { BookOpenCheck, ChartColumn, Check, ChevronDown, ChevronsUpDown, GitCompareArrows, Globe, History, Info, Link2, ListChecks, LogOut, Plus, Rocket, Settings, UserRound, Users, Bot as BotIcon, LayoutDashboard, LayoutGrid, Waypoints } from "lucide-react";
 import Link from "next/link";
 import { useParams, usePathname, useRouter } from "next/navigation";
 import { useEffect, useRef, useState, type ReactNode } from "react";
@@ -32,6 +32,7 @@ const NAV: { group?: string; items: { href: string; label: string; icon: typeof 
     { href: "/home", label: "Home", icon: LayoutDashboard },
     { href: "/servicenow", label: "To do", icon: ListChecks, badge: "sn", exact: true },
     { href: "/servicenow/kb", label: "Knowledge base", icon: BookOpenCheck },
+    { href: "/map", label: "Knowledge Map", icon: Waypoints },
     { href: "/servicenow/web-pages", label: "Web pages", icon: Globe },
     { href: "/servicenow/changes", label: "Page changes", icon: GitCompareArrows },
     { href: "/servicenow/publish", label: "Release", icon: Rocket, badge: "rel", admin: true },
@@ -102,6 +103,9 @@ export function Shell({ children }: { children: ReactNode }) {
             <div className="rise absolute left-3 right-3 top-full z-30 mt-1 rounded-xl border border-line bg-white p-1 text-ink shadow-lg">
               <button onClick={() => { setOpen(false); router.push("/"); }} className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[13px] font-medium hover:bg-neutral-100">
                 <LayoutGrid className="size-3.5" /> All knowledge bases
+              </button>
+              <button onClick={() => { setOpen(false); router.push("/map"); }} className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[13px] font-medium hover:bg-neutral-100">
+                <Waypoints className="size-3.5" /> Knowledge Map, all together
               </button>
               <div className="my-1 border-t border-line" />
               {bots?.map((b) => (
