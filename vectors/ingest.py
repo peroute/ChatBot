@@ -485,6 +485,15 @@ def _embed_and_upsert(
 ) -> None:
     client = get_client()
 
+    # Embed BEFORE touching the collection. Embedding a large KB takes minutes and can fail (OpenAI outage,
+    # rate limit); doing it first means the chatbot keeps answering from the old collection meanwhile, and a
+    # failure leaves that collection exactly as it was.
+    print(f"  ⚙️  Dense + sparse embeddings for {len(chunks)} chunks...")
+    dense_vectors = embed_batch(chunks)
+    sparse_vectors = sparse_embed_batch(chunks)
+    if len(dense_vectors) != len(chunks) or len(sparse_vectors) != len(chunks):
+        raise RuntimeError("Embedding returned a different number of vectors than chunks; the collection was left unchanged.")
+
     if full:
         try:
             client.delete_collection(collection_name)
@@ -504,10 +513,6 @@ def _embed_and_upsert(
                 vectors_config={"dense": VectorParams(size=VECTOR_DIM, distance=Distance.COSINE)},
                 sparse_vectors_config={"sparse": SparseVectorParams()},
             )
-
-    print(f"  ⚙️  Dense + sparse embeddings for {len(chunks)} chunks...")
-    dense_vectors = embed_batch(chunks)
-    sparse_vectors = sparse_embed_batch(chunks)
 
     points = [
         PointStruct(

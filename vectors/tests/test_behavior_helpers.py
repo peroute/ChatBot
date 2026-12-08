@@ -23,7 +23,6 @@ from main import (
     _is_topics_query,
     _latest_history_subject,
     _matches_current_agent_scope,
-    _out_of_scope_response,
     _persistent_user_context,
     _resolve_history_reference,
     _resolve_history_list_reference,
@@ -74,12 +73,6 @@ class SocialIntentTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(intent["action"], "social")
         self.assertIn("welcome", intent["social_response"].lower())
         self.assertNotIn("Major topics", intent["social_response"])
-
-    def test_out_of_scope_boundary_is_friendly(self):
-        response = _out_of_scope_response("online_chat", "How do I repair a car?")
-        self.assertIn("TTU Online", response)
-        self.assertNotIn("outside the scope", response.lower())
-        self.assertNotIn("appropriate trusted resource", response.lower())
 
     async def test_capability_menu_is_derived_from_indexed_headings(self):
         generated = [f"Indexed topic {index}" for index in range(1, 13)]

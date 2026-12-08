@@ -15,7 +15,9 @@ from datetime import datetime, timezone
 from pathlib import Path as _Path
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
-from fastapi import FastAPI, HTTPException, BackgroundTasks, Request
+import hmac
+
+from fastapi import FastAPI, Header, HTTPException, BackgroundTasks, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -363,6 +365,10 @@ def _cross_agent_referral(agent_name: str, message: str) -> str | None:
     """Route explicit questions for another configured TTU assistant."""
     agent_name = canonical_agent_id(agent_name)
     current = AGENTS.get(agent_name, {})
+    if not current.get("refer_out", True):
+        # e.g. the LMS assistant: K-12 and TTU Online students use Canvas too,
+        # so "I am a TTU Online student, how do I submit…" is its own question.
+        return None
     lowered = (message or "").lower()
     for other_name, cfg in AGENTS.items():
         if other_name == agent_name:
@@ -1034,6 +1040,15 @@ def _expand_queries(message: str) -> list[str]:
     return queries or [raw]
 
 
+_LLM_FAILURE_PREFIXES = ("error generating response", "all available models are rate-limited")
+
+
+def _is_llm_failure(text: str) -> bool:
+    """True when the "answer" is the model layer saying it failed. Such text is shown once, never cached or kept
+    in the session, so the next person asking gets a real answer."""
+    return (text or "").strip().lower().startswith(_LLM_FAILURE_PREFIXES)
+
+
 def _is_topics_query(message: str) -> bool:
     m = (message or "").strip().lower()
     if not m:
@@ -1044,13 +1059,23 @@ def _is_topics_query(message: str) -> bool:
         r"\bwhat\s+(?:questions?|topics?|subjects?|areas?)\s+can\s+i\s+ask\b",
         r"\bwhat\s+do\s+you\s+cover\b",
         r"\bcapabilit(?:y|ies)\b",
-        # Allow natural filler words: "all the topics", "main topics you
-        # can help me with", and "topics you can answer about".
+    ]
+    if any(re.search(pattern, normalized) for pattern in direct_patterns):
+        return True
+    # Looser wording: "all the topics", "main topics you can help me with",
+    # "topics you can answer about". "Topics", "sections", "all" and "available"
+    # are also everyday words in real questions ("cross-list all sections of my
+    # course", "make a discussion topic available"), so these only count when
+    # the person is talking to the assistant ("you") or the message is short.
+    about_assistant = bool(re.search(r"\b(?:you|your|chatbot|assistant|bot)\b", normalized))
+    if not about_assistant and len(normalized.split()) > 6:
+        return False
+    loose_patterns = [
         r"\b(?:topics?|subjects?|areas?|sections?)\b.{0,45}\b(?:help|answer|cover|available)\b",
         r"\b(?:help|answer|cover)\b.{0,45}\b(?:topics?|subjects?|areas?|sections?)\b",
         r"\b(?:all|main|major|available)\b(?:\s+\w+){0,3}\s+(?:topics?|sections?)\b",
     ]
-    return any(re.search(pattern, normalized) for pattern in direct_patterns)
+    return any(re.search(pattern, normalized) for pattern in loose_patterns)
 
 
 def _is_topics_followup(message: str, history: list[dict]) -> bool:
@@ -1501,8 +1526,19 @@ def _run_ingest_job(agent_id: str, url: str) -> None:
         _ingest_status = {"state": "error", "detail": str(e)}
 
 
+def _require_ingest_token(token: str | None) -> None:
+    """Replacing a knowledge base is an operator action: it needs the INGEST_TOKEN from the server's .env.
+    With no token configured the endpoint is off."""
+    expected = os.getenv("INGEST_TOKEN", "")
+    if not expected:
+        raise HTTPException(status_code=403, detail="Manual ingestion is turned off on this server.")
+    if not token or not hmac.compare_digest(token.encode(), expected.encode()):
+        raise HTTPException(status_code=403, detail="Wrong ingest token.")
+
+
 @app.post("/ingest")
-def ingest(req: IngestRequest, background_tasks: BackgroundTasks):
+def ingest(req: IngestRequest, background_tasks: BackgroundTasks, x_ingest_token: str | None = Header(default=None)):
+    _require_ingest_token(x_ingest_token)
     if _ingest_status.get("state") == "running":
         raise HTTPException(status_code=409, detail="Ingestion already in progress")
     background_tasks.add_task(_run_ingest_job, req.agent, req.url)
@@ -1746,7 +1782,7 @@ async def _chat_impl(agent_name: str, req: ChatRequest, request: Request, log_id
                 yield chunk
             llm_latency_ms = int((time.monotonic() - t_llm) * 1000)
 
-            is_llm_error = full.lower().startswith("error generating response")
+            is_llm_error = _is_llm_failure(full)
             if not is_llm_error:
                 add_turn(session_id, req.message, full)
 
@@ -2090,7 +2126,7 @@ async def _chat_impl(agent_name: str, req: ChatRequest, request: Request, log_id
             yield f"\n__IMAGES__:{','.join(image_ids)}"
 
         # POSITION 4 — store in cache and session (skip on LLM errors or 503)
-        is_llm_error = full.lower().startswith("error generating response")
+        is_llm_error = _is_llm_failure(full)
         if not is_llm_error:
             if not req.history:
                 store_cached_response(req.message, full, agent_id=agent_name)

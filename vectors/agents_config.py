@@ -102,6 +102,7 @@ AGENTS: dict[str, dict] = {
         # No routing terms on purpose: K-12 and TTU Online students also ask about Canvas, and those
         # assistants must keep answering them instead of sending people here.
         "routing_terms": [],
+        "refer_out": False,          # Canvas is used by K-12 and TTU Online students too: never send them away
         "scope_terms": [
             r"\bcanvas\b", r"\braidercanvas\b", r"\bblackboard\b", r"\blms\b", r"\bcourses?\b", r"\bmodules?\b",
             r"\bassignments?\b", r"\bdiscussions?\b", r"\bquiz(?:zes)?\b", r"\bnew quizzes\b", r"\bgradebook\b",
