@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 
 from . import chatbot_kb, insights, servicenow as sn
 from .models import Activity, CbEntry, Chatbot, SnArticle, SnCategory, User, now
-from .users import article_in
+from .users import allowed_cats, article_in
 
 
 def home(db: Session, bot: Chatbot, cats: set[int] | None, user: User, weeks: int = 8) -> dict:
@@ -55,4 +55,33 @@ def home(db: Session, bot: Chatbot, cats: set[int] | None, user: User, weeks: in
         "releases": d["releases"] and {"latest": d["releases"]["latest"], "unreleased": d["releases"]["unreleased"]},
         "categories": [{"name": n, "articles": c} for n, c in tops.most_common(8)],
         "last_import": last_import, "chatbot": chatbot, "recent": recent,
+    }
+
+
+def overview(db: Session, user: User) -> dict:
+    """One screen for every knowledge base this person can open: the same headline numbers as each Home page, side by
+    side, with the totals on top."""
+    kbs = []
+    for bot in db.scalars(select(Chatbot).order_by(Chatbot.id)):
+        cats = allowed_cats(db, user, bot.id)
+        if cats == set():
+            continue
+        h = home(db, bot, cats, user)
+        cb = h["chatbot"]
+        kbs.append({
+            "key": bot.key, "name": bot.name, "description": bot.description, "whole": cats is None,
+            "live": h["live"], "total": h["total"], "articles": h["articles"], "todo": h["todo"]["total"],
+            "pages": h["pages"], "releases": h["releases"], "last_import": h["last_import"],
+            "decisions": h["decisions"]["total"], "weeks": h["weeks"],
+            "chatbot": cb and {"direct": cb["direct"], "entries": cb["entries"], "waiting": cb["waiting"], "unpublished": cb["unpublished"],
+                               "version": cb["version"], "feed_on": bool(cb["source"].get("feed_on"))},
+            "recent": h["recent"][:1],
+        })
+    return {
+        "generated_at": now(), "user": user.name, "is_admin": bool(user.is_admin), "kbs": kbs,
+        "totals": {"kbs": len(kbs), "live": sum(k["live"] for k in kbs), "todo": sum(k["todo"] for k in kbs),
+                   "pages": sum(k["pages"]["total"] for k in kbs), "page_errors": sum(k["pages"]["error"] for k in kbs),
+                   "chatbot_waiting": sum((k["chatbot"] or {}).get("waiting", 0) for k in kbs),
+                   "unreleased": sum((k["releases"] or {}).get("unreleased", 0) for k in kbs),
+                   "chatbots_on": sum(1 for k in kbs if k["chatbot"] and k["chatbot"]["feed_on"])},
     }
