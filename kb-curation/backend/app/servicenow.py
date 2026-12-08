@@ -16,7 +16,7 @@ from zoneinfo import ZoneInfo
 
 import httpx
 from sqlalchemy import func, or_, select, tuple_
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, defer
 
 from . import publish, sn_ai
 from .config import SN_INSTANCE, USER_AGENT
@@ -56,6 +56,12 @@ def log(db: Session, a: SnArticle, action: str, actor: str = "system", **detail)
 
 def record(db: Session, bot_id: int, action: str, actor: str, summary: str, **detail) -> None:
     db.add(Activity(chatbot_id=bot_id, area="servicenow", action=action, actor=actor, summary=summary, detail=detail))
+
+
+def no_text():
+    """For lists and counts: leave the four long text columns in the database, they are most of a row's size.
+    Only use where the code reads none of them (reading one afterwards costs a query per article)."""
+    return defer(SnArticle.source_html), defer(SnArticle.sn_content), defer(SnArticle.content), defer(SnArticle.p_content)
 
 
 def has_proposal(a: SnArticle) -> bool:

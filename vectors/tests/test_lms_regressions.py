@@ -63,3 +63,40 @@ class LmsRegressionTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class LimitTests(unittest.TestCase):
+    """Each visitor has their own rate limit, and one request cannot be arbitrarily large."""
+
+    def _request(self, headers: dict, host: str = "172.18.0.1"):
+        from starlette.requests import Request
+        return Request({"type": "http", "method": "POST", "path": "/chat/lms", "client": (host, 1234),
+                        "headers": [(k.lower().encode(), v.encode()) for k, v in headers.items()]})
+
+    def test_the_visitor_address_comes_from_the_proxy(self):
+        from main import _client_ip
+        self.assertEqual(_client_ip(self._request({"X-Real-IP": "129.118.5.9"})), "129.118.5.9")
+        self.assertEqual(_client_ip(self._request({})), "172.18.0.1")
+
+    def test_a_message_that_is_too_long_is_refused(self):
+        import asyncio
+        from fastapi import HTTPException
+        from main import MAX_MESSAGE_CHARS, ChatRequest, chat
+        with self.assertRaises(HTTPException) as e:
+            asyncio.run(chat("lms", ChatRequest(message="x" * (MAX_MESSAGE_CHARS + 1)), self._request({})))
+        self.assertEqual(e.exception.status_code, 400)
+
+    def test_only_the_recent_conversation_is_read(self):
+        import asyncio
+        import main
+        from main import MAX_HISTORY_CHARS, MAX_HISTORY_TURNS, ChatRequest, HistoryItem
+        seen = {}
+
+        async def fake(agent, req, request, log_id):
+            seen["history"] = req.history
+            raise RuntimeError("stop here")
+        req = ChatRequest(message="hello", history=[HistoryItem(role="user", content="y" * 50000)] * 200)
+        with patch.object(main, "_chat_impl", fake), self.assertRaises(RuntimeError):
+            asyncio.run(main.chat("lms", req, self._request({})))
+        self.assertEqual(len(seen["history"]), MAX_HISTORY_TURNS)
+        self.assertEqual(len(seen["history"][0].content), MAX_HISTORY_CHARS)

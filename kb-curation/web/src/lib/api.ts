@@ -12,7 +12,11 @@ export async function api<T = unknown>(path: string, opts: { method?: string; bo
     credentials: "include", // send the login cookie to the API, which may be on another port
   });
   // signed out or session expired: go to the login page (login itself shows its own error)
-  if (r.status === 401 && path !== "/api/login") window.location.assign(`${process.env.NEXT_PUBLIC_BASE_PATH}/login`);
+  if (r.status === 401 && path !== "/api/login") {
+    const base = process.env.NEXT_PUBLIC_BASE_PATH ?? "";
+    const here = window.location.pathname.slice(base.length) + window.location.search;   // the page to come back to after signing in
+    window.location.assign(`${base}/login${here && here !== "/" && !here.startsWith("/login") ? `?next=${encodeURIComponent(here)}` : ""}`);
+  }
   if (!r.ok) {
     let msg = `Request failed (${r.status})`;
     try {

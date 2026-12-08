@@ -31,7 +31,7 @@ function Inner() {
   const sum = useApi<Summary>(`/api/chatbots/${bot}/servicenow/review-summary`);
   const versions = useApi<SnVersion[]>(sum.data?.releases ? `/api/chatbots/${bot}/servicenow/versions` : null);
   const qs = new URLSearchParams({ status: state, limit: String(limit), ...(cat ? { category: String(cat), sub: "true" } : {}), ...(flag ? { flag } : {}), ...(audience ? { audience } : {}), ...(q.trim() ? { q: q.trim() } : {}) });
-  const list = useApi<{ total: number; articles: SnArticle[] }>(`/api/chatbots/${bot}/servicenow/articles?${qs}`);
+  const list = useApi<{ total: number; articles: SnArticle[]; by_status?: Record<string, number>; by_category?: Record<string, number> }>(`/api/chatbots/${bot}/servicenow/articles?${qs}`);
   const reset = () => setLimit(50);
   const exp = (f: string) => `${API}/api/chatbots/${bot}/servicenow/export?format=${f}`;
 
@@ -71,10 +71,10 @@ function Inner() {
       </div>
 
       <Tabs className="mb-5" value={state} onChange={(v) => { setState(v); reset(); }}
-        items={STATES.map((s) => ({ value: s, label: SN_STATE[s].label, count: sum.data?.status[s] ?? 0 }))} />
+        items={STATES.map((s) => ({ value: s, label: SN_STATE[s].label, count: list.data?.by_status ? list.data.by_status[s] ?? 0 : sum.data?.status[s] ?? 0 }))} />
 
       <div className="grid grid-cols-[260px_1fr] items-start gap-6">
-        <Tree cats={cats.data?.categories} selected={cat} onSelect={(id) => { setCat(id); reset(); }} />
+        <Tree cats={cats.data?.categories} counts={list.data?.by_category} selected={cat} onSelect={(id) => { setCat(id); reset(); }} />
         <div className="min-w-0">
           {!list.data ? (!list.error && <Loading />) : list.data.articles.length === 0 ? (
             <Card><Empty title={cats.data?.categories.length ? "No articles here" : "Nothing imported yet"}>
@@ -117,23 +117,26 @@ function Row({ bot, a, here }: { bot: string; a: SnArticle; here: string }) {
   );
 }
 
-function Tree({ cats, selected, onSelect }: { cats?: SnCategory[]; selected: number | null; onSelect: (id: number | null) => void }) {
+/** `counts`: articles per category for the state, search and filters in use; without it, every article that is not retired. */
+function Tree({ cats, counts, selected, onSelect }: { cats?: SnCategory[]; counts?: Record<string, number>; selected: number | null; onSelect: (id: number | null) => void }) {
   const [open, setOpen] = useState<Set<number>>(new Set());
   const [filter, setFilter] = useState("");
-  const { kids, sizes } = useMemo(() => {
+  const { kids, sizes, keep } = useMemo(() => {
     const kids = new Map<number | null, SnCategory[]>();
     cats?.forEach((c) => kids.set(c.parent_id, [...(kids.get(c.parent_id) ?? []), c]));
     const sizes = new Map<number, number>();
     const size = (c: SnCategory): number => {
-      const n = c.total + (kids.get(c.id) ?? []).reduce((s, k) => s + size(k), 0);
+      const n = (counts ? counts[c.id] ?? 0 : c.total) + (kids.get(c.id) ?? []).reduce((s, k) => s + size(k), 0);
       sizes.set(c.id, n);
       return n;
     };
     kids.get(null)?.forEach(size);
-    return { kids, sizes };
-  }, [cats]);
+    const keep = new Set<number>();                       // the chosen category and its parents stay in the tree at 0
+    for (let c = cats?.find((x) => x.id === selected); c; c = cats?.find((x) => x.id === c!.parent_id)) keep.add(c.id);
+    return { kids, sizes, keep };
+  }, [cats, counts, selected]);
   const item = (c: SnCategory, depth: number, label = c.name) => {
-    const children = (kids.get(c.id) ?? []).filter((k) => sizes.get(k.id));
+    const children = (kids.get(c.id) ?? []).filter((k) => sizes.get(k.id) || keep.has(k.id));
     const isOpen = open.has(c.id);
     return (
       <div key={c.id}>
@@ -157,8 +160,8 @@ function Tree({ cats, selected, onSelect }: { cats?: SnCategory[]; selected: num
       <input className={cn(inputCls, "mb-2")} placeholder="Filter categories" value={filter} onChange={(e) => setFilter(e.target.value)} />
       <button onClick={() => onSelect(null)} className={cn("flex w-full rounded-lg px-2.5 py-1.5 text-left text-[13px]", selected === null ? "bg-ink text-white" : "hover:bg-subtle")}>All</button>
       {!cats ? <Loading /> : fl
-        ? cats.filter((c) => sizes.get(c.id) && c.path.toLowerCase().includes(fl)).map((c) => item(c, 0, c.path))
-        : (kids.get(null) ?? []).filter((c) => sizes.get(c.id)).map((c) => item(c, 0))}
+        ? cats.filter((c) => (sizes.get(c.id) || keep.has(c.id)) && c.path.toLowerCase().includes(fl)).map((c) => item(c, 0, c.path))
+        : (kids.get(null) ?? []).filter((c) => sizes.get(c.id) || keep.has(c.id)).map((c) => item(c, 0))}
     </Card>
   );
 }

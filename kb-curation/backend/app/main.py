@@ -122,6 +122,9 @@ DUMMY_HASH = hash_password(secrets.token_hex(8))
 
 # Every route except login is on this router, so none can be left open by mistake.
 api = APIRouter(dependencies=[Depends(current_user)])
+# The website-crawler screens are hidden. Their routes that change something stay for admins only, so a reviewer
+# cannot publish or crawl through a page the app no longer shows.
+OLD = [Depends(require_admin)]
 app.include_router(sn_api.router)   # ServiceNow: locked the same way inside sn_api
 app.include_router(sn_api.public)   # ServiceNow: image files and the token-guarded import
 app.include_router(cb_api.feed)     # the live chatbot reads the published chatbot KB here, with its own token
@@ -286,7 +289,7 @@ def chatbots(user: User = Depends(current_user), db: Session = Depends(get_db)):
         sn_waiting = db.scalar(select(func.count()).select_from(SnArticle).where(SnArticle.chatbot_id == b.id, servicenow.todo_clause(),
                                                                                   article_in(cats)))
         out.append({"id": b.id, "key": b.key, "name": b.name, "description": b.description, "waiting": waiting, "sn_waiting": sn_waiting,
-                    "direct_feed": bool(b.direct_feed),
+                    "direct_feed": bool(b.direct_feed), "whole": cats is None,   # whole: not limited to some categories
                     "cb_waiting": chatbot_kb.waiting(db, b.id) if cats is None and not b.direct_feed else 0,
                     # the two "saved but not sent out yet" buckets, for the menu badges
                     "sn_unreleased": servicenow.unreleased(db, b) if user.is_admin else 0,
@@ -363,7 +366,7 @@ def sources(bot: Chatbot = Depends(get_bot), db: Session = Depends(get_db)):
     return [source_dict(s, db) for s in db.scalars(select(Source).where(Source.chatbot_id == bot.id).order_by(Source.id))]
 
 
-@api.post("/api/chatbots/{key}/sources")
+@api.post("/api/chatbots/{key}/sources", dependencies=OLD)
 def add_source(b: SourceIn, bot: Chatbot = Depends(get_bot), who: str = Depends(actor), db: Session = Depends(get_db)):
     url = canon(b.url or "")
     if not url:
@@ -377,7 +380,7 @@ def add_source(b: SourceIn, bot: Chatbot = Depends(get_bot), who: str = Depends(
     return source_dict(s, db)
 
 
-@api.patch("/api/sources/{sid}")
+@api.patch("/api/sources/{sid}", dependencies=OLD)
 def update_source(sid: int, b: SourceIn, user: User = Depends(current_user), who: str = Depends(actor), db: Session = Depends(get_db)):
     s = owned(db, Source, sid, user)
     if not s:
@@ -403,7 +406,7 @@ def update_source(sid: int, b: SourceIn, user: User = Depends(current_user), who
     return source_dict(s, db)
 
 
-@api.delete("/api/sources/{sid}")
+@api.delete("/api/sources/{sid}", dependencies=OLD)
 def delete_source(sid: int, user: User = Depends(current_user), who: str = Depends(actor), db: Session = Depends(get_db)):
     s = owned(db, Source, sid, user)
     if s:
@@ -417,7 +420,7 @@ class CrawlIn(BaseModel):
     source_id: int | None = None
 
 
-@api.post("/api/chatbots/{key}/crawl")
+@api.post("/api/chatbots/{key}/crawl", dependencies=OLD)
 def crawl_now(b: CrawlIn, bot: Chatbot = Depends(get_bot), who: str = Depends(actor), db: Session = Depends(get_db)):
     if not db.scalar(select(func.count()).select_from(Source).where(Source.chatbot_id == bot.id)):
         raise HTTPException(400, "Add a source URL first.")
@@ -455,7 +458,7 @@ class PageIn(BaseModel):
     url: str
 
 
-@api.post("/api/chatbots/{key}/pages")
+@api.post("/api/chatbots/{key}/pages", dependencies=OLD)
 def add_page(b: PageIn, bot: Chatbot = Depends(get_bot), who: str = Depends(actor), db: Session = Depends(get_db)):
     url = canon(b.url)
     if not url:
@@ -484,7 +487,7 @@ class PagesIn(BaseModel):
     action: str            # exclude | include
 
 
-@api.post("/api/chatbots/{key}/pages/bulk")
+@api.post("/api/chatbots/{key}/pages/bulk", dependencies=OLD)
 def pages_bulk(b: PagesIn, bot: Chatbot = Depends(get_bot), who: str = Depends(actor), db: Session = Depends(get_db)):
     rows = db.scalars(select(Page).where(Page.chatbot_id == bot.id, Page.id.in_(b.ids))).all()
     done, proposals = [], 0
@@ -598,7 +601,7 @@ def categories(bot: Chatbot = Depends(get_bot), db: Session = Depends(get_db)):
     return {"categories": [{**cat_dict(c), **counts[c.id]} for c in cats], "uncategorized": none, "ai": bool(OPENAI_API_KEY)}
 
 
-@api.post("/api/chatbots/{key}/categories")
+@api.post("/api/chatbots/{key}/categories", dependencies=OLD)
 def add_category(b: CategoryIn, bot: Chatbot = Depends(get_bot), who: str = Depends(actor), db: Session = Depends(get_db)):
     name = (b.name or "").strip()
     k = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
@@ -615,7 +618,7 @@ def add_category(b: CategoryIn, bot: Chatbot = Depends(get_bot), who: str = Depe
     return cat_dict(c)
 
 
-@api.patch("/api/categories/{cid}")
+@api.patch("/api/categories/{cid}", dependencies=OLD)
 def update_category(cid: int, b: CategoryIn, user: User = Depends(current_user), who: str = Depends(actor), db: Session = Depends(get_db)):
     c = owned(db, Category, cid, user)
     if not c:
@@ -636,7 +639,7 @@ def update_category(cid: int, b: CategoryIn, user: User = Depends(current_user),
     return cat_dict(c)
 
 
-@api.delete("/api/categories/{cid}")
+@api.delete("/api/categories/{cid}", dependencies=OLD)
 def delete_category(cid: int, user: User = Depends(current_user), who: str = Depends(actor), db: Session = Depends(get_db)):
     c = owned(db, Category, cid, user)
     if not c:
@@ -651,7 +654,7 @@ def delete_category(cid: int, user: User = Depends(current_user), who: str = Dep
     return {"ok": True}
 
 
-@api.post("/api/chatbots/{key}/recategorize")
+@api.post("/api/chatbots/{key}/recategorize", dependencies=OLD)
 def recategorize(bot: Chatbot = Depends(get_bot), who: str = Depends(actor), db: Session = Depends(get_db)):
     if not OPENAI_API_KEY:
         raise HTTPException(400, "AI categorisation is off: add OPENAI_API_KEY to backend/.env and restart.")
@@ -749,7 +752,7 @@ class EntryIn(BaseModel):
     labels: list[str] | None = None
 
 
-@api.patch("/api/entries/{eid}")
+@api.patch("/api/entries/{eid}", dependencies=OLD)
 def edit_entry(eid: int, b: EntryIn, user: User = Depends(current_user), who: str = Depends(actor), db: Session = Depends(get_db)):
     e = _entry(db, eid, user)
     guard(review.edit, db, e, who, **b.model_dump())
@@ -763,7 +766,7 @@ class NoteIn(BaseModel):
     note: str = ""
 
 
-@api.post("/api/entries/{eid}/{action}")
+@api.post("/api/entries/{eid}/{action}", dependencies=OLD)
 def act(eid: int, action: str, b: NoteIn, user: User = Depends(current_user), who: str = Depends(actor), db: Session = Depends(get_db)):
     e = _entry(db, eid, user)
     was, name = e.status, shown(e)["title"]
@@ -793,7 +796,7 @@ class BulkIn(BaseModel):
     action: str
 
 
-@api.post("/api/chatbots/{key}/entries/bulk")
+@api.post("/api/chatbots/{key}/entries/bulk", dependencies=OLD)
 def bulk(b: BulkIn, bot: Chatbot = Depends(get_bot), who: str = Depends(actor), db: Session = Depends(get_db)):
     done, skipped = 0, []
     for e in db.scalars(select(Entry).where(Entry.chatbot_id == bot.id, Entry.id.in_(b.ids))):
@@ -811,7 +814,7 @@ def bulk(b: BulkIn, bot: Chatbot = Depends(get_bot), who: str = Depends(actor), 
     return {"done": done, "skipped": skipped}
 
 
-@api.post("/api/chatbots/{key}/entries/reject-outside")
+@api.post("/api/chatbots/{key}/entries/reject-outside", dependencies=OLD)
 def reject_outside(bot: Chatbot = Depends(get_bot), who: str = Depends(actor), db: Session = Depends(get_db)):
     """Reject every NEW entry that is clearly unrelated to the SME's KB. Borderline ones, changes and removals are left for a person."""
     n = 0
@@ -862,7 +865,7 @@ class ScopeIn(BaseModel):
     text: str | None = None
 
 
-@api.put("/api/chatbots/{key}/scope")
+@api.put("/api/chatbots/{key}/scope", dependencies=OLD)
 def set_scope(b: ScopeIn, bot: Chatbot = Depends(get_bot), who: str = Depends(actor), db: Session = Depends(get_db)):
     if b.threshold is not None:
         if not 0.3 <= b.threshold <= 0.9:
@@ -877,7 +880,7 @@ def set_scope(b: ScopeIn, bot: Chatbot = Depends(get_bot), who: str = Depends(ac
     return scope_dict(bot, db)
 
 
-@api.post("/api/chatbots/{key}/scope/match")
+@api.post("/api/chatbots/{key}/scope/match", dependencies=OLD)
 def rematch(bot: Chatbot = Depends(get_bot), who: str = Depends(actor), db: Session = Depends(get_db)):
     r = guard(scope.match, bot.id)
     record(db, bot.id, "settings", "scope_match", who, f"Compared entries with the SME's KB: {r['in_scope']} inside, {r['outside']} outside")
@@ -917,7 +920,7 @@ class PublishIn(BaseModel):
     note: str = ""
 
 
-@api.post("/api/chatbots/{key}/publish")
+@api.post("/api/chatbots/{key}/publish", dependencies=OLD)
 def do_publish(b: PublishIn, bot: Chatbot = Depends(get_bot), who: str = Depends(actor), db: Session = Depends(get_db)):
     v = guard(publish.publish, db, bot, b.note, who)
     st = v.stats
@@ -990,7 +993,7 @@ class DocIn(BaseModel):
     gdoc_url: str = ""
 
 
-@api.put("/api/chatbots/{key}/document")
+@api.put("/api/chatbots/{key}/document", dependencies=OLD)
 def set_document(b: DocIn, bot: Chatbot = Depends(get_bot), who: str = Depends(actor), db: Session = Depends(get_db)):
     url = b.gdoc_url.strip()
     if url and not gdocs.doc_id(url):
@@ -1001,7 +1004,7 @@ def set_document(b: DocIn, bot: Chatbot = Depends(get_bot), who: str = Depends(a
     return doc_dict(bot, db)
 
 
-@api.post("/api/chatbots/{key}/document/sync")
+@api.post("/api/chatbots/{key}/document/sync", dependencies=OLD)
 def sync_document(bot: Chatbot = Depends(get_bot), db: Session = Depends(get_db)):
     if not bot.gdoc_url:
         raise HTTPException(400, "Link a Google Doc first.")

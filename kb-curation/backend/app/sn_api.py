@@ -8,8 +8,8 @@ import secrets
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
-from sqlalchemy import func, select, update
-from sqlalchemy.orm import Session
+from sqlalchemy import case, func, literal, select, update
+from sqlalchemy.orm import Session, defer
 
 from . import docgen, insights as insights_mod, servicenow as sn, sn_ai
 from .config import DATA_DIR, PUBLIC_API_BASE, SN_IMPORT_TOKEN, SN_MODEL
@@ -72,6 +72,13 @@ def article_dict(a: SnArticle, cats: dict[int, SnCategory], full: bool = False) 
         d["excerpt"] = re.sub(r"!\[[^\]]*\]\([^)]*\)", "", re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", s["content"] or ""))[:240]
         d.pop("content")
     return d
+
+
+# shown() as query columns: a waiting proposal's title, text and category win over the approved ones
+HAS_P = SnArticle.p_content.is_not(None)
+SHOWN_CAT = case((HAS_P & SnArticle.p_category_id.is_not(None), SnArticle.p_category_id), else_=SnArticle.category_id)
+SHOWN_TEXT = func.lower(func.concat(case((HAS_P, SnArticle.p_title), else_=SnArticle.title), " ",
+                                    case((HAS_P, SnArticle.p_content), else_=SnArticle.content), " ", SnArticle.number))
 
 
 def cat_map(db: Session, bot_id: int) -> dict[int, SnCategory]:
@@ -165,12 +172,12 @@ def categories(bot: Chatbot = Depends(get_bot), mine: set[int] | None = Depends(
             shown_ids.add(p.id)
             p = every.get(p.parent_id)
     counts: dict[int | None, dict] = {}
-    for a in db.scalars(select(SnArticle).where(SnArticle.chatbot_id == bot.id, SnArticle.status != "retired", article_in(mine))):
-        cid = shown(a)["category_id"]
+    for cid, status, stage, n in db.execute(select(SHOWN_CAT, SnArticle.status, SnArticle.p_stage, func.count()).where(
+            SnArticle.chatbot_id == bot.id, SnArticle.status != "retired", article_in(mine)).group_by(SHOWN_CAT, SnArticle.status, SnArticle.p_stage)):
         c = counts.setdefault(cid, {"total": 0, "waiting": 0, "published": 0})
-        c["total"] += 1
-        c["waiting"] += sn.in_todo(a)
-        c["published"] += a.status == "published"
+        c["total"] += n
+        c["waiting"] += n if status in ("review", "pending_retirement") or stage == "review" else 0
+        c["published"] += n if status == "published" else 0
     links: dict[int, list] = {}
     busy = sn.busy_links()
     for l in db.scalars(select(SnLink).where(SnLink.chatbot_id == bot.id).order_by(SnLink.id)):
@@ -304,31 +311,41 @@ def event_detail(eid: int, user: User = Depends(current_user), db: Session = Dep
 def articles(status: str = "queue", category: int | None = None, sub: bool = True, q: str | None = None, flag: str | None = None,
              audience: str | None = None, kind: str | None = None, offset: int = 0, limit: int = 200, bot: Chatbot = Depends(get_bot), mine: set[int] | None = Depends(bot_cats),
              db: Session = Depends(get_db)):
+    """One page of the list, plus how many articles each state tab and each category holds with the same search and filters."""
     cats = cat_map(db, bot.id)
     want = set(sn.descendants(db, category) if sub else [category]) if category else None
     ql = (q or "").lower().strip()
-    out, total = [], 0
-    which = sn.todo_clause() if status == "queue" else SnArticle.status.in_(status.split(","))
-    rows = db.scalars(select(SnArticle).where(SnArticle.chatbot_id == bot.id, which, article_in(mine)).order_by(SnArticle.id)).all()
-    rows = sorted(rows, key=lambda a: ((cats[shown(a)["category_id"]].position if shown(a)["category_id"] in cats else 99999), a.number or "~", a.id))
-    for a in rows:
-        s = shown(a)
-        if category == 0 and s["category_id"] is not None:
+    states = None if status == "queue" else set(status.split(","))
+    # every article as a few short columns: the text itself is only read for the page that is shown
+    hit = (func.strpos(SHOWN_TEXT, ql) > 0) if ql else literal(True)
+    light = db.execute(select(SnArticle.id, SnArticle.number, SnArticle.status, SnArticle.p_stage, SHOWN_CAT, SnArticle.labels, SnArticle.p_kind,
+                              SnArticle.keywords, hit).where(SnArticle.chatbot_id == bot.id, article_in(mine))).all()
+    by_status: dict[str, int] = {}
+    by_category: dict[int, int] = {}
+    ids = []
+    for aid, number, st, stage, cid, labels, p_kind, keywords, found in light:
+        if flag and flag not in (labels or []):
             continue
-        if want is not None and s["category_id"] not in want:
+        if audience in ("internal", "external") and (audience == "internal") != (sn.INTERNAL in (labels or [])):
             continue
-        if flag and flag not in (a.labels or []):
+        if kind and (p_kind or "") != kind:
             continue
-        if audience in ("internal", "external") and (audience == "internal") != (sn.INTERNAL in (a.labels or [])):
+        if ql and not found and ql not in " ".join(keywords or []).lower():
             continue
-        if kind and (a.p_kind or "") != kind:
-            continue
-        if ql and ql not in f"{s['title']} {s['content']} {a.number or ''} {' '.join(a.keywords or [])}".lower():
-            continue
-        total += 1
-        if offset < total <= offset + min(limit, 500):
-            out.append(article_dict(a, cats))
-    return {"total": total, "articles": out}
+        in_cat = not (category == 0 and cid is not None) and (want is None or cid in want)
+        in_state = (st in ("review", "pending_retirement") or stage == "review") if states is None else st in states
+        if in_cat:
+            by_status[st] = by_status.get(st, 0) + 1
+        if in_state and cid is not None:
+            by_category[cid] = by_category.get(cid, 0) + 1
+        if in_cat and in_state:
+            ids.append(((cats[cid].position if cid in cats else 99999), number or "~", aid))
+    ids.sort()
+    page = [i[2] for i in ids[max(offset, 0):max(offset, 0) + min(limit, 500)]]
+    rows = {a.id: a for a in db.scalars(select(SnArticle).options(defer(SnArticle.source_html), defer(SnArticle.sn_content))
+                                        .where(SnArticle.id.in_(page)))} if page else {}
+    return {"total": len(ids), "articles": [article_dict(rows[i], cats) for i in page if i in rows],
+            "by_status": by_status, "by_category": by_category}
 
 
 @router.get("/api/chatbots/{key}/servicenow/review-summary")
@@ -337,12 +354,13 @@ def review_summary(bot: Chatbot = Depends(get_bot), mine: set[int] | None = Depe
     st = dict(db.execute(select(SnArticle.status, func.count()).where(SnArticle.chatbot_id == bot.id, article_in(mine))
                          .group_by(SnArticle.status)).all())
     flags: dict[str, int] = {}
-    kinds: dict[str, int] = {}
-    for a in db.scalars(select(SnArticle).where(SnArticle.chatbot_id == bot.id, article_in(mine))):
-        for f in a.labels or []:
+    for labels in db.scalars(select(SnArticle.labels).where(SnArticle.chatbot_id == bot.id, article_in(mine))):
+        for f in labels or []:
             flags[f] = flags.get(f, 0) + 1
-        if sn.in_todo(a):
-            kinds[a.p_kind or "import"] = kinds.get(a.p_kind or "import", 0) + 1
+    kinds: dict[str, int] = {}
+    for k, n in db.execute(select(SnArticle.p_kind, func.count()).where(SnArticle.chatbot_id == bot.id, sn.todo_clause(), article_in(mine))
+                           .group_by(SnArticle.p_kind)):
+        kinds[k or "import"] = kinds.get(k or "import", 0) + n
     return {"releases": bool(user.is_admin), "status": {s: st.get(s, 0) for s in sn.STATES}, "todo": sum(kinds.values()),
             "flags": sorted(flags.items(), key=lambda x: -x[1]), "kinds": kinds}
 

@@ -7,7 +7,7 @@ import { api, useApi } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { Button, inputCls, Label, Modal, useToast } from "./ui";
 
-type Bot = { key: string; name: string; description: string; waiting: number; sn_waiting?: number; cb_waiting?: number; sn_unreleased?: number; cb_unpublished?: number; direct_feed?: boolean };
+type Bot = { key: string; name: string; description: string; waiting: number; sn_waiting?: number; cb_waiting?: number; sn_unreleased?: number; cb_unpublished?: number; direct_feed?: boolean; whole?: boolean };
 
 const NAV: { group?: string; items: { href: string; label: string; icon: typeof Globe; badge?: "web" | "sn" | "cb" | "rel" | "pub"; exact?: boolean; admin?: boolean }[] }[] = [
   // Previous architecture, hidden for now:
@@ -95,7 +95,7 @@ export function Shell({ children }: { children: ReactNode }) {
             <span className="flex size-7 shrink-0 items-center justify-center rounded-lg bg-white/10 text-xs font-semibold">{(current?.name ?? bot).replace(/^TTU /, "").replace(/[^A-Za-z0-9]/g, "").slice(0, 2).toUpperCase()}</span>
             <span className="min-w-0 flex-1">
               <span className="block truncate text-[13px] font-medium">{current?.name ?? bot}</span>
-              <span className="block text-[11px] text-neutral-400">Chatbot</span>
+              <span className="block text-[11px] text-neutral-400">Knowledge base</span>
             </span>
             <ChevronsUpDown className="size-3.5 text-neutral-500" />
           </button>
@@ -118,7 +118,7 @@ export function Shell({ children }: { children: ReactNode }) {
               {me?.is_admin && <>
                 <div className="my-1 border-t border-line" />
                 <button onClick={() => { setOpen(false); setAdding(true); }} className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[13px] text-neutral-600 hover:bg-neutral-100">
-                  <Plus className="size-3.5" /> New chatbot
+                  <Plus className="size-3.5" /> New knowledge base
                 </button>
               </>}
             </div>
@@ -127,7 +127,8 @@ export function Shell({ children }: { children: ReactNode }) {
 
         <nav className="scroll-thin flex-1 overflow-y-auto px-3 pb-3">
           {/* a chatbot that reads the release itself still shows its chatbot KB, without the review and publish steps */}
-          {NAV.map((g) => (g.group === "Chatbot" && current?.direct_feed ? { ...g, items: g.items.filter((it) => it.href === "/chatbot") } : g)).map((g, gi) => (
+          {/* the chatbot KB spans every category, so someone limited to a few categories does not get its menu */}
+          {NAV.filter((g) => g.group !== "Chatbot" || current?.whole !== false).map((g) => (g.group === "Chatbot" && current?.direct_feed ? { ...g, items: g.items.filter((it) => it.href === "/chatbot") } : g)).map((g, gi) => (
             <div key={gi} className="mt-3">
               {g.group && <div className="px-2.5 pb-1 text-[11px] font-medium uppercase tracking-wider text-neutral-500">{g.group}</div>}
               {g.items.filter((it) => !it.admin || me?.is_admin).map((it) => {
@@ -181,7 +182,7 @@ export function Shell({ children }: { children: ReactNode }) {
 
       <main className="scroll-thin min-w-0 flex-1 overflow-y-auto">{children}</main>
 
-      {adding && <NewBot onClose={() => setAdding(false)} onDone={(k) => { setAdding(false); reload(); router.push(`/${k}/servicenow`); toast("Chatbot created."); }} />}
+      {adding && <NewBot onClose={() => setAdding(false)} onDone={(k) => { setAdding(false); reload(); router.push(`/${k}/servicenow`); toast("Knowledge base created."); }} />}
     </div>
   );
 }
@@ -202,8 +203,8 @@ function NewBot({ onClose, onDone }: { onClose: () => void; onDone: (key: string
     }
   };
   return (
-    <Modal title="New chatbot" onClose={onClose} footer={<><Button onClick={onClose}>Cancel</Button><Button variant="primary" busy={busy} disabled={!name.trim()} onClick={save}>Create chatbot</Button></>}>
-      <p className="mb-4 text-sm text-muted">Each chatbot has its own ServiceNow knowledge base, review queue and published versions.</p>
+    <Modal title="New knowledge base" onClose={onClose} footer={<><Button onClick={onClose}>Cancel</Button><Button variant="primary" busy={busy} disabled={!name.trim()} onClick={save}>Create knowledge base</Button></>}>
+      <p className="mb-4 text-sm text-muted">Each knowledge base has its own articles, To do list and releases, and a chatbot that answers from it.</p>
       <Label>Name</Label>
       <input autoFocus className={inputCls} placeholder="e.g. TTU Graduate School" value={name} onChange={(e) => setName(e.target.value)} />
       {err && <p className="mt-3 text-sm text-orange-600">{err}</p>}
