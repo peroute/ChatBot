@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
-from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Index, Integer, String, Text, UniqueConstraint
+from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Index, Integer, LargeBinary, String, Text, UniqueConstraint
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -470,3 +470,57 @@ class CbSource(Base):
     error: Mapped[str | None] = mapped_column(Text)
     feed_on: Mapped[bool] = mapped_column(Boolean, default=False)    # the live chatbot answers from the published chatbot KB (see cb_api feed)
     filename: Mapped[str | None] = mapped_column(Text)               # the document's file name, reused so the chatbot's index keeps the same source name
+
+
+# ── Personal KB: each person's own files and notes, and the chats that answer from them. Private to that person. ──
+
+class PkSource(Base):
+    """One thing a person added to their Personal KB: an uploaded file or a note written here."""
+    __tablename__ = "pk_sources"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    kind: Mapped[str] = mapped_column(String(8), default="file")          # file | note
+    title: Mapped[str] = mapped_column(Text)
+    filename: Mapped[str | None] = mapped_column(Text)                    # the name it was uploaded with
+    stored: Mapped[str | None] = mapped_column(Text)                      # where the original is kept, under the data folder
+    mime: Mapped[str] = mapped_column(String(120), default="")
+    size: Mapped[int] = mapped_column(Integer, default=0)
+    status: Mapped[str] = mapped_column(String(10), default="indexing")   # indexing | ready | error
+    error: Mapped[str | None] = mapped_column(Text)
+    text: Mapped[str] = mapped_column(Text, default="")                   # what was read from it
+    chunks: Mapped[int] = mapped_column(Integer, default=0)
+    embedded: Mapped[bool] = mapped_column(Boolean, default=False)        # False: found by keywords only
+    created_at: Mapped[datetime] = mapped_column(TS, default=now)
+    updated_at: Mapped[datetime] = mapped_column(TS, default=now)
+
+
+class PkChunk(Base):
+    """A passage of a source, as the search finds it: its words, and its embedding when the AI is on."""
+    __tablename__ = "pk_chunks"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    source_id: Mapped[int] = mapped_column(ForeignKey("pk_sources.id", ondelete="CASCADE"), index=True)
+    user_id: Mapped[int] = mapped_column(Integer, index=True)
+    position: Mapped[int] = mapped_column(Integer)
+    text: Mapped[str] = mapped_column(Text)
+    embedding: Mapped[bytes | None] = mapped_column(LargeBinary)          # float32 bytes
+
+
+class PkChat(Base):
+    __tablename__ = "pk_chats"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    title: Mapped[str] = mapped_column(Text, default="New chat")
+    created_at: Mapped[datetime] = mapped_column(TS, default=now)
+    updated_at: Mapped[datetime] = mapped_column(TS, default=now)
+
+
+class PkMessage(Base):
+    __tablename__ = "pk_messages"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    chat_id: Mapped[int] = mapped_column(ForeignKey("pk_chats.id", ondelete="CASCADE"), index=True)
+    user_id: Mapped[int] = mapped_column(Integer, index=True)
+    role: Mapped[str] = mapped_column(String(10))                         # user | assistant
+    content: Mapped[str] = mapped_column(Text)
+    citations: Mapped[list] = mapped_column(JSONB, default=list)          # [{n, source_id, title, snippet}]
+    source_ids: Mapped[list] = mapped_column(JSONB, default=list)         # what the question was asked of; empty = everything
+    created_at: Mapped[datetime] = mapped_column(TS, default=now)
