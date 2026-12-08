@@ -38,7 +38,7 @@ export default function AllHome() {
   return (
     <div className="min-h-full bg-subtle">
       <header className="bg-[#161616] text-white">
-        <div className="mx-auto flex max-w-6xl items-center gap-2.5 px-6 py-3.5">
+        <div className="flex items-center gap-2.5 px-6 py-3.5 lg:px-8">
           <div className="flex size-7 items-center justify-center rounded-lg bg-brand"><BookOpenCheck className="size-4" /></div>
           <span className="text-[15px] font-semibold tracking-tight">KB Curation</span>
           <span className="ml-2 rounded-full bg-white/10 px-2.5 py-0.5 text-xs text-neutral-300">All knowledge bases</span>
@@ -49,42 +49,44 @@ export default function AllHome() {
           </button>
         </div>
       </header>
-      <main className="mx-auto max-w-6xl px-6 py-8">
+      <main className="mx-auto max-w-[1920px] px-6 py-7 lg:px-8">
         {q.error && !d && <ErrorNote>{q.error}</ErrorNote>}
         {!d ? (!q.error && <Loading />) : d.kbs.length === 0 ? (
           <div className="mx-auto max-w-md pt-24"><Empty title="No knowledge base yet">You don&rsquo;t have access to any knowledge base yet. Ask an admin.</Empty></div>
         ) : (
           <>
+            <div className="flex flex-wrap items-end justify-between gap-4">
+              <div>
             <h1 className="text-2xl font-semibold tracking-tight">{hello()}, {d.user.split(" ")[0]}</h1>
             <p className="mt-1 text-sm text-muted">
               {d.totals.todo + d.totals.chatbot_waiting === 0 ? "Nothing is waiting for a decision in any knowledge base."
                 : `${(d.totals.todo + d.totals.chatbot_waiting).toLocaleString()} ${d.totals.todo + d.totals.chatbot_waiting === 1 ? "item is" : "items are"} waiting for a decision across ${d.totals.kbs} knowledge ${d.totals.kbs === 1 ? "base" : "bases"}.`}
             </p>
-            <div className="mt-6 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+              </div>
+              <div className="flex gap-2">
+                <Link href="/personal" className="flex items-center gap-1.5 rounded-[10px] border border-line bg-white px-3 py-2 text-[13px] font-medium shadow-sm hover:bg-subtle"><Lock className="size-3.5" /> Personal KB</Link>
+                <Link href="/map" className="flex items-center gap-1.5 rounded-[10px] bg-ink px-3 py-2 text-[13px] font-medium text-white shadow-sm hover:bg-neutral-800"><Maximize2 className="size-3.5" /> Knowledge Map</Link>
+              </div>
+            </div>
+            <div className="mt-6 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
               <Total icon={<BookOpenCheck className="size-4" />} label="Published articles" value={d.totals.live} sub={`in ${d.totals.kbs} knowledge ${d.totals.kbs === 1 ? "base" : "bases"}`} />
               <Total icon={<ListChecks className="size-4" />} label="Waiting for review" value={d.totals.todo} sub={d.totals.chatbot_waiting ? `plus ${d.totals.chatbot_waiting} in chatbot review` : "articles and proposed changes"} alert={d.totals.todo > 0} />
               <Total icon={<Globe className="size-4" />} label="Watched web pages" value={d.totals.pages} sub={d.totals.page_errors ? `${d.totals.page_errors} could not be read` : "all read without errors"} alert={d.totals.page_errors > 0} />
               <Total icon={<Bot className="size-4" />} label="Live chatbots on" value={d.totals.chatbots_on} sub={`of ${d.kbs.filter((k) => k.chatbot).length} chatbots`} />
             </div>
-            <div className="mt-6 grid gap-4 lg:grid-cols-2 xl:grid-cols-3">
+            <SectionTitle title="Knowledge bases" sub="Where each one stands, and what waits for a person." />
+            <div className="grid gap-4 [grid-template-columns:repeat(auto-fit,minmax(320px,1fr))]">
               {d.kbs.map((k) => <KbCard key={k.key} k={k} admin={d.is_admin} />)}
+              <Link href="/personal" className="group flex flex-col rounded-2xl border border-dashed border-neutral-300 bg-white/60 p-5 transition-colors hover:border-neutral-400 hover:bg-white">
+                <span className="flex size-10 items-center justify-center rounded-xl bg-ink text-white"><Lock className="size-4" /></span>
+                <span className="mt-3 text-base font-semibold group-hover:underline">Personal KB</span>
+                <span className="mt-1 text-sm text-muted">Your own files and notes, private to you. Upload PDFs, Word files and more, then ask questions and get answers only from them.</span>
+                <span className="mt-auto flex items-center gap-1.5 pt-4 text-[13px] font-medium">Open your Personal KB <ArrowRight className="size-3.5" /></span>
+              </Link>
             </div>
-            <Link href="/personal" className="group mt-4 flex items-center gap-4 rounded-2xl border border-line bg-white p-4 hover:border-neutral-300">
-              <span className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-ink text-white"><Lock className="size-4" /></span>
-              <span className="min-w-0 flex-1">
-                <span className="block text-base font-semibold group-hover:underline">Personal KB</span>
-                <span className="block text-sm text-muted">Your own files and notes, private to you. Upload PDFs, Word files and more, then ask questions and get answers only from them.</span>
-              </span>
-              <ArrowRight className="size-4 shrink-0 text-neutral-400" />
-            </Link>
-            <div className="mb-3 mt-10 flex items-end justify-between gap-4">
-              <div>
-                <h2 className="text-lg font-semibold tracking-tight">Knowledge Map</h2>
-                <p className="mt-0.5 text-sm text-muted">Every knowledge base as connected pieces: categories, the web pages they follow and the chatbots. Turn on Articles to see each one.</p>
-              </div>
-              <Link href="/map" className="flex shrink-0 items-center gap-1.5 rounded-[10px] border border-line bg-white px-3 py-1.5 text-[13px] font-medium hover:bg-subtle"><Maximize2 className="size-3.5" /> Open full screen</Link>
-            </div>
-            {map.error && !map.data ? <ErrorNote>{map.error}</ErrorNote> : !map.data ? <Loading /> : <KnowledgeMap data={map.data} height={620} defaultArticles={false} />}
+            <SectionTitle title="Knowledge Map" sub="Every knowledge base as connected pieces: categories, the web pages they follow and the chatbots. Turn on Articles to see each one."
+              action={<Link href="/map" className="flex shrink-0 items-center gap-1.5 rounded-[10px] border border-line bg-white px-3 py-1.5 text-[13px] font-medium shadow-sm hover:bg-subtle"><Maximize2 className="size-3.5" /> Open full screen</Link>} />
+            {map.error && !map.data ? <ErrorNote>{map.error}</ErrorNote> : !map.data ? <Loading /> : <KnowledgeMap data={map.data} height="max(620px, calc(100vh - 150px))" defaultArticles={false} wheelZoom={false} />}
           </>
         )}
       </main>
@@ -92,13 +94,29 @@ export default function AllHome() {
   );
 }
 
+function SectionTitle({ title, sub, action }: { title: string; sub: string; action?: ReactNode }) {
+  return (
+    <div className="mb-3 mt-9 flex items-end justify-between gap-4">
+      <div>
+        <h2 className="text-base font-semibold tracking-tight">{title}</h2>
+        <p className="mt-0.5 text-[13px] text-muted">{sub}</p>
+      </div>
+      {action}
+    </div>
+  );
+}
+
 function Total({ icon, label, value, sub, alert }: { icon: ReactNode; label: string; value: number; sub: string; alert?: boolean }) {
   return (
-    <div className="relative overflow-hidden rounded-2xl border border-line bg-white p-5">
-      <span className="absolute inset-y-0 left-0 w-1.5" style={{ background: alert ? "#cc0000" : "#00b894" }} />
-      <p className="flex items-center gap-2 text-[13px] font-medium text-neutral-600">{icon}{label}</p>
-      <p className="mt-2 text-3xl font-semibold tracking-tight tabular-nums">{value.toLocaleString()}</p>
-      <p className="mt-1 text-xs text-muted">{sub}</p>
+    <div className="flex items-center gap-4 rounded-2xl border border-line bg-white p-5 shadow-sm">
+      <span className={cn("flex size-11 shrink-0 items-center justify-center rounded-xl", alert ? "bg-brand-soft text-brand" : "bg-emerald-50 text-emerald-700")}>{icon}</span>
+      <div className="min-w-0">
+        <p className="text-[13px] font-medium text-neutral-600">{label}</p>
+        <p className="mt-0.5 flex items-baseline gap-2">
+          <span className="text-3xl font-semibold tracking-tight tabular-nums">{value.toLocaleString()}</span>
+          <span className="truncate text-xs text-muted">{sub}</span>
+        </p>
+      </div>
     </div>
   );
 }
@@ -121,7 +139,7 @@ function KbCard({ k, admin }: { k: Kb; admin: boolean }) {
   const cb = k.chatbot;
   const rel = k.releases;
   return (
-    <section className="flex flex-col rounded-2xl border border-line bg-white p-4">
+    <section className="flex flex-col rounded-2xl border border-line bg-white p-4 shadow-sm transition-shadow hover:shadow-md">
       <Link href={`${base}/home`} className="group flex items-center gap-3 rounded-xl p-1">
         <span className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-ink text-sm font-semibold text-white">{initials(k.name)}</span>
         <span className="min-w-0 flex-1">

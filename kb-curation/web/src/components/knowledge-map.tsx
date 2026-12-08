@@ -1,5 +1,5 @@
 "use client";
-import { ExternalLink, Maximize2, Minus, Plus, Search, X } from "lucide-react";
+import { BookOpenCheck, Bot, ExternalLink, FileText, FolderTree, Globe, Maximize2, Minus, MousePointer2, Plus, Search, X } from "lucide-react";
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { cn } from "@/lib/utils";
@@ -27,9 +27,17 @@ type Edge = { a: string; b: string; len: number };
 type Model = { nodes: Node[]; edges: Edge[]; adj: Map<string, string[]>; byId: Map<string, Node>; counts: Record<Kind, number> };
 type Sim = { id: string; x: number; y: number; vx: number; vy: number; r: number; q: number; ax: number; ay: number; g: number; held: boolean };
 
-const C = { kb: "#161616", chatbot: "#cc0000", category: "#257de0", published: "#00a37a", waiting: "#f2a600", retired: "#a3aab3", internal: "#f47230", page: "#8e4ec6" };
+const C = { kb: "#0f172a", chatbot: "#cc0000", category: "#3b82f6", published: "#10b981", waiting: "#f59e0b", retired: "#94a3b8", internal: "#f97316", page: "#8b5cf6" };
+const ORDER: Record<Kind, number> = { page: 0, article: 1, category: 2, chatbot: 3, kb: 4 };
+const ICON = { kb: BookOpenCheck, chatbot: Bot, category: FolderTree, article: FileText, page: Globe } as const;
+const initials = (name: string) => name.replace(/^TTU /, "").replace(/[^A-Za-z0-9 ]/g, "").split(" ").filter(Boolean).map((w) => w[0]).join("").slice(0, 2).toUpperCase() || "KB";
+const tint = (hex: string, a: number) => { const n = parseInt(hex.slice(1), 16); return `rgba(${n >> 16},${(n >> 8) & 255},${n & 255},${a})`; };
+function pill(c: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number) {
+  c.beginPath(); c.moveTo(x + r, y); c.arcTo(x + w, y, x + w, y + h, r); c.arcTo(x + w, y + h, x, y + h, r); c.arcTo(x, y + h, x, y, r); c.arcTo(x, y, x + w, y, r); c.closePath();
+}
 const STATE: Record<string, string> = { published: "Published", review: "In review", draft: "Draft", pending_retirement: "Pending retirement", retired: "Retired" };
 const LIVE = new Set(["published", "pending_retirement"]);
+const PLURAL: Record<Kind, string> = { kb: "Knowledge bases", chatbot: "Chatbots", category: "Categories", article: "Articles", page: "Web pages" };
 const KIND: Record<Kind, string> = { kb: "Knowledge base", chatbot: "Chatbot", category: "Category", article: "Article", page: "Web page" };
 const host = (u: string) => { try { return new URL(u).hostname.replace(/^www\./, ""); } catch { return u; } };
 
@@ -56,7 +64,7 @@ function build(data: MapData, f: { audience: Audience; live: boolean; articles: 
     if (kb.chatbot) {
       const cb = kb.chatbot;
       nodes.push({ id: `cb:${kb.key}`, kind: "chatbot", kb: kb.key, label: `${kb.name} chatbot`, sub: cb.feed_on ? "Live, on" : "Live, off", r: 15, color: C.chatbot, q: 3.5, parent: kbId,
-        ring: cb.feed_on ? "#00a37a" : "#a3aab3", href: `/${kb.key}/chatbot`,
+        ring: cb.feed_on ? C.published : C.retired, href: `/${kb.key}/chatbot`,
         facts: [["Entries", cb.entries.toLocaleString()], ["Source", cb.direct ? "Reads the latest release" : "Its own chatbot knowledge base"],
           ["Version", cb.version ? `v${cb.version}` : "None yet"], ["Live chatbot", cb.feed_on ? "On" : "Off"]] });
       edges.push({ a: kbId, b: `cb:${kb.key}`, len: 110 });
@@ -156,19 +164,30 @@ function step(sim: Sim[], at: Map<string, Sim>, edges: Edge[], alpha: number) {
 }
 
 const Seg = <T extends string>({ value, onChange, items, label }: { value: T; onChange: (v: T) => void; items: [T, string][]; label: string }) => (
-  <div role="group" aria-label={label} className="flex h-8 items-center rounded-[10px] border border-line bg-white p-0.5 text-xs font-medium">
+  <div role="group" aria-label={label} className="flex h-8 items-center rounded-lg bg-slate-100 p-0.5 text-xs font-medium">
     {items.map(([v, l]) => (
-      <button key={v} onClick={() => onChange(v)} className={cn("h-full rounded-lg px-2.5 transition-colors", value === v ? "bg-ink text-white" : "text-neutral-600 hover:bg-neutral-100")}>{l}</button>
+      <button key={v} onClick={() => onChange(v)} aria-pressed={value === v}
+        className={cn("h-full rounded-md px-2.5 transition-all", value === v ? "bg-white text-slate-900 shadow-sm ring-1 ring-slate-900/5" : "text-slate-500 hover:text-slate-800")}>{l}</button>
     ))}
   </div>
 );
-const Chip = ({ on, onClick, color, children }: { on: boolean; onClick: () => void; color: string; children: React.ReactNode }) => (
-  <button onClick={onClick} aria-pressed={on} className={cn("flex h-8 items-center gap-1.5 rounded-[10px] border px-2.5 text-xs font-medium transition-colors", on ? "border-line bg-white text-ink" : "border-transparent bg-neutral-100 text-neutral-400")}>
-    <span className="size-2.5 rounded-full" style={{ background: on ? color : "#cfd4da" }} />{children}
+const Chip = ({ on, onClick, color, square, children }: { on: boolean; onClick: () => void; color: string; square?: boolean; children: React.ReactNode }) => (
+  <button onClick={onClick} aria-pressed={on}
+    className={cn("flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors", on ? "border-slate-200 bg-white text-slate-800 shadow-sm" : "border-transparent bg-slate-100 text-slate-400 hover:text-slate-600")}>
+    <span className={cn("size-2.5", square ? "rounded-[3px]" : "rounded-full")} style={{ background: on ? color : "#cbd5e1" }} />{children}
   </button>
 );
+const Group = ({ label, children }: { label: string; children: React.ReactNode }) => (
+  <div className="flex items-center gap-1.5"><span className="text-[11px] font-medium uppercase tracking-wider text-slate-400">{label}</span>{children}</div>
+);
+const Swatch = ({ color, label, square, ring }: { color: string; label: string; square?: boolean; ring?: boolean }) => (
+  <span className="flex items-center gap-1.5 whitespace-nowrap">
+    <span className={cn("size-2.5", square ? "rounded-[3px]" : "rounded-full", ring && "border-[1.5px] bg-white")} style={ring ? { borderColor: color } : { background: color }} />{label}
+  </span>
+);
 
-export function KnowledgeMap({ data, height, defaultArticles = true }: { data: MapData; height: number | string; defaultArticles?: boolean }) {
+/** `wheelZoom` off: the map sits inside a page that scrolls, so a plain scroll moves the page and Ctrl/⌘ + scroll zooms. */
+export function KnowledgeMap({ data, height, defaultArticles = true, wheelZoom = true }: { data: MapData; height: number | string; defaultArticles?: boolean; wheelZoom?: boolean }) {
   const multi = data.kbs.length > 1;
   const [audience, setAudience] = useState<Audience>("all");
   const [live, setLive] = useState(true);
@@ -179,6 +198,8 @@ export function KnowledgeMap({ data, height, defaultArticles = true }: { data: M
   const [sel, setSel] = useState<string | null>(null);
   const [hover, setHover] = useState<string | null>(null);
   const [size, setSize] = useState({ w: 0, h: 0 });
+  const [pct, setPct] = useState(100);
+  const shownPct = useRef(100);
 
   const model = useMemo(() => build(data, { audience, live, articles, pages, kbs }), [data, audience, live, articles, pages, kbs]);
   const found = useMemo(() => {
@@ -257,53 +278,97 @@ export function KnowledgeMap({ data, height, defaultArticles = true }: { data: M
       if (!s.dirty) return;
       s.dirty = false;
       const dpr = window.devicePixelRatio || 1;
-      if (cv.width !== L.size.w * dpr || cv.height !== L.size.h * dpr) { cv.width = L.size.w * dpr; cv.height = L.size.h * dpr; }
+      const pw = Math.round(L.size.w * dpr), ph = Math.round(L.size.h * dpr);
+      if (cv.width !== pw || cv.height !== ph) { cv.width = pw; cv.height = ph; }
       const c = cv.getContext("2d")!;
       c.setTransform(dpr, 0, 0, dpr, 0, 0);
       c.clearRect(0, 0, L.size.w, L.size.h);
       const { x: tx, y: ty, k } = s.view;
+      const pct = Math.round(k * 100);
+      if (pct !== shownPct.current) { shownPct.current = pct; setPct(pct); }
       c.translate(tx, ty); c.scale(k, k);
       const focus = L.near ?? L.found;
       const lit = (id: string) => !focus || focus.has(id);
-      c.lineWidth = 1 / k;
+      const active = (id: string) => id === L.picked || id === L.hover;
+
+      // links: a soft curve; the trunk (knowledge base and categories) a little heavier than the leaves
+      c.lineCap = "round";
       for (const e of L.model.edges) {
         const a = s.at.get(e.a), b = s.at.get(e.b);
         if (!a || !b) continue;
+        const nb = L.model.byId.get(e.b);
+        const trunk = nb?.kind === "category" || nb?.kind === "chatbot";
         const on = L.near ? L.near.has(e.a) && L.near.has(e.b) : lit(e.a) && lit(e.b);
-        c.strokeStyle = on ? (L.near ? "rgba(22,22,22,.55)" : "rgba(22,22,22,.16)") : "rgba(22,22,22,.04)";
-        c.beginPath(); c.moveTo(a.x, a.y); c.lineTo(b.x, b.y); c.stroke();
+        const hot = on && !!L.near;
+        c.strokeStyle = hot ? tint(nb?.color ?? C.kb, 0.75) : on ? (trunk ? "rgba(100,116,139,.42)" : "rgba(148,163,184,.34)") : "rgba(148,163,184,.08)";
+        c.lineWidth = (hot ? 1.8 : trunk ? 1.3 : 0.9) / Math.max(k, 0.6);
+        const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2, bend = trunk ? 0.08 : 0.05;
+        c.beginPath(); c.moveTo(a.x, a.y); c.quadraticCurveTo(mx - (b.y - a.y) * bend, my + (b.x - a.x) * bend, b.x, b.y); c.stroke();
       }
+
       const labels: [Node, Sim][] = [];
-      for (const n of L.model.nodes) {
+      const hubs: [number, number, number, number][] = [];        // where the hubs sit: names are kept off them
+      for (const n of [...L.model.nodes].sort((a, b) => ORDER[a.kind] - ORDER[b.kind])) {    // leaves first, hubs on top
         const p = s.at.get(n.id);
         if (!p) continue;
-        const on = lit(n.id);
-        c.globalAlpha = on ? 1 : 0.13;
-        c.beginPath(); c.arc(p.x, p.y, n.r, 0, 6.2832); c.fillStyle = n.color; c.fill();
-        c.lineWidth = 1.5 / k; c.strokeStyle = "#fff"; c.stroke();
-        if (n.ring) { c.lineWidth = n.kind === "article" ? 1.1 : 2.2; c.strokeStyle = n.ring; c.beginPath(); c.arc(p.x, p.y, n.r + (n.kind === "article" ? 1.9 : 3), 0, 6.2832); c.stroke(); }
-        if (n.id === L.picked || n.id === L.hover) { c.lineWidth = 3 / k; c.strokeStyle = "rgba(22,22,22,.85)"; c.beginPath(); c.arc(p.x, p.y, n.r + 5 / k, 0, 6.2832); c.stroke(); }
-        const always = n.kind === "kb" || n.kind === "chatbot" || n.id === L.picked || n.id === L.hover;
+        const on = lit(n.id), hub = n.kind !== "article" && n.kind !== "page";
+        if (hub && on) hubs.push([p.x - n.r, p.y - n.r, p.x + n.r, p.y + n.r]);
+        c.globalAlpha = on ? 1 : 0.14;
+        if (active(n.id)) { c.beginPath(); c.arc(p.x, p.y, n.r + 7 / k, 0, 6.2832); c.fillStyle = tint(n.color, 0.16); c.fill(); }
+        else if (n.kind === "kb") { c.beginPath(); c.arc(p.x, p.y, n.r + 9, 0, 6.2832); c.fillStyle = tint(n.color, 0.06); c.fill(); }
+        if (hub && on) { c.shadowColor = "rgba(15,23,42,.22)"; c.shadowBlur = 10; c.shadowOffsetY = 3; }
+        if (n.kind === "page") pill(c, p.x - n.r, p.y - n.r, n.r * 2, n.r * 2, n.r * 0.42);          // web pages are squares: shape, not only colour
+        else { c.beginPath(); c.arc(p.x, p.y, n.r, 0, 6.2832); }
+        c.fillStyle = n.color; c.fill();
+        c.shadowColor = "transparent"; c.shadowBlur = 0; c.shadowOffsetY = 0;
+        c.lineWidth = (hub ? 2.5 : 1.4) / Math.max(k, 0.7); c.strokeStyle = "#fff"; c.stroke();
+        if (n.kind === "article" && n.ring && k > 1.15) { c.lineWidth = 1; c.strokeStyle = tint(n.ring, 0.5); c.beginPath(); c.arc(p.x, p.y, n.r + 2.1, 0, 6.2832); c.stroke(); }
+        if (n.kind === "page" && n.ring) { c.lineWidth = 1.4; c.strokeStyle = n.ring; pill(c, p.x - n.r - 2.2, p.y - n.r - 2.2, n.r * 2 + 4.4, n.r * 2 + 4.4, n.r * 0.6); c.stroke(); }
+        if (active(n.id)) { c.lineWidth = 2 / k; c.strokeStyle = n.color; c.beginPath(); c.arc(p.x, p.y, n.r + 4 / k, 0, 6.2832); c.stroke(); }
+        // what sits inside a hub: initials, an article count, the chatbot's face and its on/off dot
+        c.textAlign = "center"; c.textBaseline = "middle"; c.fillStyle = "#fff";
+        if (n.kind === "kb") { c.font = `700 ${n.r * 0.72}px Inter, system-ui, sans-serif`; c.fillText(initials(n.label), p.x, p.y + 0.5); }
+        else if (n.kind === "category" && n.r * k >= 9) { c.font = `600 ${Math.min(n.r * 0.82, 11)}px Inter, system-ui, sans-serif`; c.fillText(n.sub.split(" ")[0], p.x, p.y + 0.5); }
+        else if (n.kind === "chatbot") {
+          const w = n.r * 1.05, h = n.r * 0.8;
+          pill(c, p.x - w / 2, p.y - h / 2 + 0.5, w, h, h * 0.3); c.fill();
+          c.fillStyle = n.color;
+          c.beginPath(); c.arc(p.x - w * 0.2, p.y + 0.5, h * 0.13, 0, 6.2832); c.arc(p.x + w * 0.2, p.y + 0.5, h * 0.13, 0, 6.2832); c.fill();
+          c.beginPath(); c.arc(p.x + n.r * 0.72, p.y - n.r * 0.72, n.r * 0.3, 0, 6.2832); c.fillStyle = n.ring ?? C.retired; c.fill(); c.lineWidth = 1.5; c.strokeStyle = "#fff"; c.stroke();
+        }
+        const always = n.kind === "kb" || n.kind === "chatbot" || active(n.id);
         if (on && (always || (n.kind === "category" && (k > 0.5 || n.r > 14)) || (focus && focus.size <= 40) || k > 1.7)) labels.push([n, p]);
       }
       c.globalAlpha = 1;
-      c.textAlign = "center"; c.textBaseline = "top";
-      const rank = (n: Node) => (n.id === L.picked || n.id === L.hover ? 100 : n.kind === "kb" ? 90 : n.kind === "chatbot" ? 80 : n.r);
+
+      // names: hubs get a small white tag, articles and web pages plain text
+      c.textAlign = "center"; c.textBaseline = "middle"; c.lineJoin = "round";
+      const rank = (n: Node) => (active(n.id) ? 100 : n.kind === "kb" ? 90 : n.kind === "chatbot" ? 80 : n.r);
       labels.sort((a, b) => rank(b[0]) - rank(a[0]));
       const taken: [number, number, number, number][] = [];       // boxes of labels already drawn: a label that would overlap one is skipped
+      const z = 1 / Math.max(k, 0.42);
       for (const [n, p] of labels) {
-        const big = n.kind === "kb";
-        const px = (big ? 14 : n.kind === "category" || n.kind === "chatbot" ? 11.5 : 10.5) / Math.max(k, 0.55);
-        c.font = `${big || n.kind === "category" ? 600 : 500} ${px}px Inter, system-ui, sans-serif`;
+        const hub = n.kind !== "article" && n.kind !== "page", big = n.kind === "kb";
+        const px = (big ? 13 : hub ? 11 : 10.5) * z;
+        c.font = `${big ? 650 : hub || active(n.id) ? 600 : 500} ${px}px Inter, system-ui, sans-serif`;
         const text = n.label.length > 34 ? n.label.slice(0, 33) + "…" : n.label;
-        const tw = c.measureText(text).width / 2 + 3 / k, top = p.y + n.r + 4 / k;
-        const box: [number, number, number, number] = [p.x - tw, top, p.x + tw, top + px * 1.25];
-        if (rank(n) < 80 && taken.some((t) => box[0] < t[2] && box[2] > t[0] && box[1] < t[3] && box[3] > t[1])) continue;
+        const padX = (hub || active(n.id) ? 7 : 3) * z, h = px + (hub || active(n.id) ? 7 : 3) * z;
+        const tw = c.measureText(text).width / 2 + padX, top = p.y + n.r + (hub ? 7 : 5) * z;
+        const box: [number, number, number, number] = [p.x - tw, top, p.x + tw, top + h];
+        const hits = (t: [number, number, number, number]) => box[0] < t[2] && box[2] > t[0] && box[1] < t[3] && box[3] > t[1];
+        if (rank(n) < 80 && (taken.some(hits) || hubs.some(hits))) continue;
         taken.push(box);
-        c.lineWidth = 3.5 / Math.max(k, 0.55); c.strokeStyle = "rgba(255,255,255,.92)"; c.lineJoin = "round";
-        c.strokeText(text, p.x, p.y + n.r + 4 / k);
-        c.fillStyle = n.kind === "article" || n.kind === "page" ? "#4a4f57" : "#161616";
-        c.fillText(text, p.x, p.y + n.r + 4 / k);
+        if (hub || active(n.id)) {
+          c.shadowColor = "rgba(15,23,42,.10)"; c.shadowBlur = 6; c.shadowOffsetY = 1.5;
+          pill(c, box[0], top, tw * 2, h, h / 2); c.fillStyle = big ? C.kb : "#fff"; c.fill();
+          c.shadowColor = "transparent"; c.shadowBlur = 0; c.shadowOffsetY = 0;
+          if (!big) { c.lineWidth = z; c.strokeStyle = active(n.id) ? tint(n.color, 0.6) : "rgba(15,23,42,.10)"; c.stroke(); }
+          c.fillStyle = big ? "#fff" : "#0f172a";
+        } else {
+          c.lineWidth = 3.5 * z; c.strokeStyle = "rgba(255,255,255,.95)"; c.strokeText(text, p.x, top + h / 2);
+          c.fillStyle = "#475569";
+        }
+        c.fillText(text, p.x, top + h / 2 + 0.5 * z);
       }
     };
     raf = requestAnimationFrame(draw);
@@ -344,9 +409,10 @@ export function KnowledgeMap({ data, height, defaultArticles = true }: { data: M
       drag = null;
     };
     const wheel = (e: WheelEvent) => {
+      if (!wheelZoom && !e.ctrlKey && !e.metaKey) return;          // let the page scroll
       e.preventDefault();
       const p = world(e);
-      const k = Math.max(0.1, Math.min(4, s.view.k * Math.exp(-e.deltaY * 0.0015)));
+      const k = Math.max(0.1, Math.min(4, s.view.k * Math.exp(-e.deltaY * (e.ctrlKey && Math.abs(e.deltaY) < 20 ? 0.01 : 0.0015))));   // a trackpad pinch sends small steps
       s.view = { k, x: p.sx - p.x * k, y: p.sy - p.y * k };
       s.touched = true; s.dirty = true;
     };
@@ -357,7 +423,7 @@ export function KnowledgeMap({ data, height, defaultArticles = true }: { data: M
       cv.removeEventListener("pointerdown", down); cv.removeEventListener("pointermove", move); cv.removeEventListener("pointerup", up);
       cv.removeEventListener("pointercancel", up); cv.removeEventListener("pointerleave", leave); cv.removeEventListener("wheel", wheel);
     };
-  }, []);
+  }, [wheelZoom]);
 
   const zoom = (by: number) => {
     const s = S.current, { w, h } = size;
@@ -370,71 +436,110 @@ export function KnowledgeMap({ data, height, defaultArticles = true }: { data: M
   const linked = picked ? (model.adj.get(picked.id) ?? []).map((id) => model.byId.get(id)!).filter(Boolean) : [];
   const tip = !picked && hover ? model.byId.get(hover) : null;
 
+  const PickedIcon = picked ? ICON[picked.kind] : null;
+  const groups = (["category", "article", "page", "chatbot", "kb"] as Kind[]).map((kind) => [kind, linked.filter((n) => n.kind === kind)] as const).filter(([, l]) => l.length);
+  const zoomBtn = "flex h-8 w-8 items-center justify-center text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-900";
+
   return (
-    <div className="flex flex-col overflow-hidden rounded-2xl border border-line bg-white" style={{ height }}>
-      <div className="flex flex-wrap items-center gap-2 border-b border-line px-3 py-2.5">
-        <div className="relative w-56">
-          <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-neutral-400" />
-          <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Find in the map" aria-label="Find in the map"
-            className="h-8 w-full rounded-[10px] border border-line bg-white pl-8 pr-2 text-[13px] outline-none placeholder:text-neutral-400 focus:border-neutral-400" />
+    <div className="flex flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm" style={{ height }}>
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-2 border-b border-slate-200 bg-white px-4 py-2.5">
+        <div className="relative w-60">
+          <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-slate-400" />
+          <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Find a category, article or page" aria-label="Find in the map"
+            className="h-8 w-full rounded-lg border border-slate-200 bg-slate-50 pl-8 pr-7 text-[13px] outline-none transition-colors placeholder:text-slate-400 focus:border-slate-400 focus:bg-white" />
+          {q && <button onClick={() => setQ("")} aria-label="Clear" className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded p-0.5 text-slate-400 hover:text-slate-700"><X className="size-3.5" /></button>}
         </div>
-        <Seg label="Audience" value={audience} onChange={setAudience} items={[["all", "Everything"], ["external", "External"], ["internal", "Internal only"]]} />
-        <Seg label="States" value={live ? "live" : "all"} onChange={(v) => setLive(v === "live")} items={[["live", "Published"], ["all", "All states"]]} />
-        <Chip on={articles} onClick={() => setArticles((v) => !v)} color={C.published}>Articles</Chip>
-        <Chip on={pages} onClick={() => setPages((v) => !v)} color={C.page}>Web pages</Chip>
-        {multi && data.kbs.map((k) => <Chip key={k.key} on={!kbs.size || kbs.has(k.key)} onClick={() => toggleKb(k.key)} color={C.kb}>{k.name}</Chip>)}
-        <span className="ml-auto text-xs tabular-nums text-muted">
-          {found ? `${found.size} found · ` : ""}{model.counts.category} categories · {model.counts.article ? `${model.counts.article.toLocaleString()} articles · ` : ""}{model.counts.page} web pages
-        </span>
+        <Group label="Audience"><Seg label="Audience" value={audience} onChange={setAudience} items={[["all", "All"], ["external", "External"], ["internal", "Internal"]]} /></Group>
+        <Group label="State"><Seg label="States" value={live ? "live" : "all"} onChange={(v) => setLive(v === "live")} items={[["live", "Published"], ["all", "All"]]} /></Group>
+        <Group label="Show">
+          <Chip on={articles} onClick={() => setArticles((v) => !v)} color={C.published}>Articles</Chip>
+          <Chip on={pages} onClick={() => setPages((v) => !v)} color={C.page} square>Web pages</Chip>
+        </Group>
+        {multi && <Group label="Knowledge bases">{data.kbs.map((k) => <Chip key={k.key} on={!kbs.size || kbs.has(k.key)} onClick={() => toggleKb(k.key)} color={C.kb}>{k.name}</Chip>)}</Group>}
+        <div className="ml-auto flex items-center gap-1.5 text-xs tabular-nums">
+          {found && <span className="rounded-md bg-amber-50 px-2 py-1 font-medium text-amber-800 ring-1 ring-amber-200">{found.size} found</span>}
+          {([[model.counts.category, "categories"], [model.counts.article, "articles"], [model.counts.page, "web pages"]] as const).filter(([n]) => n > 0).map(([n, l]) => (
+            <span key={l} className="rounded-md bg-slate-50 px-2 py-1 text-slate-500 ring-1 ring-slate-200"><b className="font-semibold text-slate-800">{n.toLocaleString()}</b> {l}</span>
+          ))}
+        </div>
       </div>
-      <div ref={wrap} className="relative min-h-0 flex-1 bg-[radial-gradient(circle,#e4e7eb_1px,transparent_1px)] [background-size:22px_22px]">
-        <canvas ref={canvas} className="absolute inset-0 size-full touch-none" style={{ cursor: "grab" }} aria-label="Knowledge Map" role="img" />
-        {model.nodes.length === 0 && <p className="absolute inset-0 flex items-center justify-center text-sm text-muted">Nothing matches these filters.</p>}
-        <div className="absolute bottom-3 left-3 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-xl border border-line bg-white/95 px-3 py-2 text-[11px] text-neutral-600">
-          {([["Knowledge base", C.kb], ["Category", C.category], ["Published", C.published], ["Internal only", C.internal], ["In review or draft", C.waiting], ["Retired", C.retired], ["Web page", C.page], ["Chatbot", C.chatbot]] as const)
-            .map(([l, col]) => <span key={l} className="flex items-center gap-1.5"><span className="size-2.5 rounded-full" style={{ background: col }} />{l}</span>)}
-          <span className="flex items-center gap-1.5"><span className="size-2.5 rounded-full border-2" style={{ borderColor: C.chatbot }} />The chatbot answers from it</span>
+      <div ref={wrap} className="relative min-h-0 flex-1 bg-slate-50 bg-[radial-gradient(circle,#dfe3e9_1px,transparent_1px)] [background-size:24px_24px]">
+        <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_at_center,transparent_55%,rgba(241,245,249,.9)_100%)]" />
+        <canvas ref={canvas} className={cn("absolute inset-0 size-full", wheelZoom ? "touch-none" : "touch-pan-y")} style={{ cursor: "grab" }} aria-label="Knowledge Map" role="img" />
+        {model.nodes.length === 0 && <p className="absolute inset-0 flex items-center justify-center text-sm text-slate-500">Nothing matches these filters.</p>}
+
+        <div className="absolute bottom-3 left-3 max-w-[calc(100%-200px)] rounded-xl border border-slate-200 bg-white/90 px-3 py-2 text-[11px] text-slate-600 shadow-sm backdrop-blur">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+            <Swatch color={C.kb} label="Knowledge base" /><Swatch color={C.category} label="Category" /><Swatch color={C.chatbot} label="Chatbot" /><Swatch color={C.page} label="Web page" square />
+            <span className="h-3 w-px bg-slate-200" />
+            <span className="font-medium text-slate-400">Articles</span>
+            <Swatch color={C.published} label="Published" /><Swatch color={C.internal} label="Internal only" /><Swatch color={C.waiting} label="Review or draft" /><Swatch color={C.retired} label="Retired" />
+            <Swatch color={C.chatbot} label="Chatbot answers from it" ring />
+          </div>
         </div>
-        <div className="absolute right-3 top-3 flex flex-col overflow-hidden rounded-xl border border-line bg-white">
-          <button onClick={() => zoom(1.3)} title="Zoom in" aria-label="Zoom in" className="flex size-8 items-center justify-center text-neutral-600 hover:bg-neutral-100"><Plus className="size-4" /></button>
-          <button onClick={() => zoom(1 / 1.3)} title="Zoom out" aria-label="Zoom out" className="flex size-8 items-center justify-center text-neutral-600 hover:bg-neutral-100"><Minus className="size-4" /></button>
-          <button onClick={() => refit()} title="Fit everything" aria-label="Fit everything" className="flex size-8 items-center justify-center text-neutral-600 hover:bg-neutral-100"><Maximize2 className="size-4" /></button>
+
+        <div className="absolute bottom-3 right-3 flex items-center overflow-hidden rounded-xl border border-slate-200 bg-white/95 shadow-sm backdrop-blur">
+          <button onClick={() => zoom(1 / 1.3)} title="Zoom out" aria-label="Zoom out" className={zoomBtn}><Minus className="size-4" /></button>
+          <span className="w-11 text-center text-xs font-medium tabular-nums text-slate-600" aria-label="Zoom level">{pct}%</span>
+          <button onClick={() => zoom(1.3)} title="Zoom in" aria-label="Zoom in" className={zoomBtn}><Plus className="size-4" /></button>
+          <span className="h-5 w-px bg-slate-200" />
+          <button onClick={() => refit()} title="Fit everything" aria-label="Fit everything" className={zoomBtn}><Maximize2 className="size-3.5" /></button>
         </div>
-        {tip && <div className="pointer-events-none absolute left-3 top-3 max-w-xs rounded-xl border border-line bg-white/95 px-3 py-2 shadow-sm">
-          <p className="text-[11px] font-medium uppercase tracking-wider text-muted">{KIND[tip.kind]}</p>
-          <p className="text-[13px] font-medium">{tip.label}</p>
-          <p className="text-xs text-muted">{tip.sub}</p>
-        </div>}
-        {picked && (
-          <aside className="absolute bottom-3 right-14 top-3 flex w-[300px] flex-col overflow-hidden rounded-2xl border border-line bg-white shadow-lg">
-            <div className="flex items-start gap-2 border-b border-line p-4">
-              <span className="mt-1 size-3 shrink-0 rounded-full" style={{ background: picked.color }} />
-              <div className="min-w-0 flex-1">
-                <p className="text-[11px] font-medium uppercase tracking-wider text-muted">{KIND[picked.kind]}</p>
-                <p className="text-sm font-semibold leading-snug">{picked.label}</p>
-              </div>
-              <button onClick={() => setSel(null)} aria-label="Close" className="rounded-lg p-1 text-neutral-500 hover:bg-neutral-100"><X className="size-4" /></button>
+        {!picked && !tip && <p className="pointer-events-none absolute right-3 top-3 flex items-center gap-1.5 rounded-lg bg-white/80 px-2.5 py-1 text-[11px] text-slate-500 shadow-sm ring-1 ring-slate-200 backdrop-blur">
+          <MousePointer2 className="size-3" /> {wheelZoom ? "Scroll" : "Ctrl + scroll"} to zoom · drag to move · click a node
+        </p>}
+
+        {tip && (() => { const TipIcon = ICON[tip.kind]; return (
+          <div className="pointer-events-none absolute left-3 top-3 flex max-w-sm items-start gap-2.5 rounded-xl bg-slate-900 px-3 py-2.5 text-white shadow-lg">
+            <span className="mt-0.5 flex size-6 shrink-0 items-center justify-center rounded-md" style={{ background: tip.color }}><TipIcon className="size-3.5" /></span>
+            <div className="min-w-0">
+              <p className="text-[13px] font-medium leading-snug">{tip.label}</p>
+              <p className="mt-0.5 text-[11px] text-slate-300">{KIND[tip.kind]} · {tip.sub}</p>
             </div>
-            <div className="scroll-thin min-h-0 flex-1 overflow-y-auto p-4">
-              <dl className="space-y-2 text-[13px]">
-                {picked.facts.map(([k, v]) => <div key={k}><dt className="text-xs text-muted">{k}</dt><dd className="break-words">{v}</dd></div>)}
+          </div>
+        ); })()}
+
+        {picked && PickedIcon && (
+          <aside className="absolute bottom-14 right-3 top-3 flex w-[320px] flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xl">
+            <div className="flex items-start gap-3 border-b border-slate-100 p-4">
+              <span className="flex size-9 shrink-0 items-center justify-center rounded-xl text-white shadow-sm" style={{ background: picked.color }}><PickedIcon className="size-4" /></span>
+              <div className="min-w-0 flex-1">
+                <p className="text-[11px] font-medium uppercase tracking-wider text-slate-400">{KIND[picked.kind]}</p>
+                <p className="mt-0.5 text-sm font-semibold leading-snug text-slate-900">{picked.label}</p>
+              </div>
+              <button onClick={() => setSel(null)} aria-label="Close" className="-mr-1 -mt-1 rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"><X className="size-4" /></button>
+            </div>
+            <div className="scroll-thin min-h-0 flex-1 overflow-y-auto">
+              <dl className="divide-y divide-slate-100 px-4 text-[13px]">
+                {picked.facts.map(([k, v]) => (
+                  <div key={k} className="flex items-baseline justify-between gap-4 py-2">
+                    <dt className="shrink-0 text-xs text-slate-500">{k}</dt>
+                    <dd className="min-w-0 break-words text-right font-medium text-slate-800">{v}</dd>
+                  </div>
+                ))}
               </dl>
-              <div className="mt-4 flex flex-wrap gap-2">
-                {picked.href && <Link href={picked.href} className="rounded-[10px] bg-ink px-3 py-1.5 text-xs font-medium text-white hover:bg-neutral-800">
+              <div className="flex flex-wrap gap-2 px-4 pb-4 pt-2">
+                {picked.href && <Link href={picked.href} className="rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-medium text-white shadow-sm transition-colors hover:bg-slate-700">
                   {picked.kind === "article" ? "Open the article" : picked.kind === "category" ? "See its articles" : picked.kind === "page" ? "Watched web pages" : picked.kind === "chatbot" ? "Open the chatbot KB" : "Open its home"}
                 </Link>}
-                {picked.url && <a href={picked.url} target="_blank" rel="noreferrer" className="flex items-center gap-1 rounded-[10px] border border-line px-3 py-1.5 text-xs font-medium hover:bg-subtle">Visit the page <ExternalLink className="size-3" /></a>}
+                {picked.url && <a href={picked.url} target="_blank" rel="noreferrer" className="flex items-center gap-1 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50">Visit the page <ExternalLink className="size-3" /></a>}
               </div>
-              <p className="mt-5 text-xs font-medium uppercase tracking-wider text-muted">Connected to {linked.length}</p>
-              <div className="mt-1">
-                {linked.slice(0, 60).map((n) => (
-                  <button key={n.id} onClick={() => setSel(n.id)} className="flex w-full items-center gap-2 rounded-lg px-1.5 py-1 text-left text-[13px] hover:bg-neutral-100">
-                    <span className="size-2 shrink-0 rounded-full" style={{ background: n.color }} />
-                    <span className="min-w-0 flex-1 truncate">{n.label}</span>
-                    <span className="shrink-0 text-[11px] text-muted">{KIND[n.kind]}</span>
-                  </button>
+              <div className="border-t border-slate-100 bg-slate-50/60 px-4 py-3">
+                <p className="text-[11px] font-medium uppercase tracking-wider text-slate-400">Connected to {linked.length}</p>
+                {groups.map(([kind, list]) => (
+                  <div key={kind} className="mt-2">
+                    <p className="flex items-center justify-between text-xs font-medium text-slate-600"><span>{PLURAL[kind]}</span><span className="rounded-full bg-white px-1.5 text-[11px] tabular-nums text-slate-500 ring-1 ring-slate-200">{list.length}</span></p>
+                    <div className="mt-1">
+                      {list.slice(0, 40).map((n) => (
+                        <button key={n.id} onClick={() => setSel(n.id)} className="flex w-full items-center gap-2 rounded-md px-1.5 py-1 text-left text-[13px] text-slate-700 transition-colors hover:bg-white hover:shadow-sm">
+                          <span className={cn("size-2 shrink-0", n.kind === "page" ? "rounded-[2px]" : "rounded-full")} style={{ background: n.color }} />
+                          <span className="min-w-0 flex-1 truncate">{n.label}</span>
+                        </button>
+                      ))}
+                      {list.length > 40 && <p className="px-1.5 py-1 text-xs text-slate-400">and {list.length - 40} more</p>}
+                    </div>
+                  </div>
                 ))}
-                {linked.length > 60 && <p className="px-1.5 py-1 text-xs text-muted">and {linked.length - 60} more</p>}
               </div>
             </div>
           </aside>
