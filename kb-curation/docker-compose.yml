@@ -7,7 +7,8 @@
 #   KB_PUBLIC_API_URL   URL the browser uses for the API, e.g. /kb-curation-api
 #   KB_WEB_ORIGIN       public origin, for CORS
 #   KB_WEB_PORT / KB_API_PORT   host ports, bound to 127.0.0.1 only
-# The OpenAI key goes in backend/.env (OPENAI_API_KEY=...).
+# The AI keys go in backend/.env: OPENAI_API_KEY=... and, for Claude, ANTHROPIC_API_KEY=... with AI_PROVIDER=anthropic.
+# AI_PROVIDER picks who writes (openai is the default); search indexing always uses OpenAI.
 name: kb-curation
 
 services:

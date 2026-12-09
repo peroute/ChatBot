@@ -11,8 +11,8 @@ from pydantic import BaseModel
 from sqlalchemy import case, func, literal, select, update
 from sqlalchemy.orm import Session, defer
 
-from . import docgen, insights as insights_mod, servicenow as sn, sn_ai
-from .config import DATA_DIR, PUBLIC_API_BASE, SN_IMPORT_TOKEN, SN_MODEL
+from . import ai, docgen, insights as insights_mod, servicenow as sn, sn_ai
+from .config import DATA_DIR, PUBLIC_API_BASE, SN_IMPORT_TOKEN
 from .db import get_db
 from .diffing import line_diff, word_diff
 from .models import Activity, Chatbot, SnArticle, SnArticleEvent, SnAsset, SnCategory, SnLink, SnLinkEvent, SnVersion, User, now
@@ -113,7 +113,7 @@ def overview(bot: Chatbot = Depends(get_bot), cats: set[int] | None = Depends(bo
         "live": st.get("published", 0), "categories": sum(fits(cats, i) for i in every),
         "links": {"total": sum(links.values()), "error": links.get("error", 0), "checking": links.get("checking", 0) + links.get("pending", 0)},
         "published": version_dict(v) if v else None, "unpublished": d["counts"], "unpublished_total": len(d["changes"]),
-        "recent": [event_dict(e, l, every) for e, l in recent], "ai": sn_ai.enabled(), "model": SN_MODEL,
+        "recent": [event_dict(e, l, every) for e, l in recent], "ai": sn_ai.enabled(), "model": ai.model(),
     }
 
 
@@ -268,7 +268,7 @@ class CheckIn(BaseModel):
 def check(lid: int, b: CheckIn, user: User = Depends(current_user), who: str = Depends(actor), db: Session = Depends(get_db)):
     l = _link(db, lid, user)
     if b.audit and not sn_ai.enabled():
-        raise HTTPException(400, "AI is off: add OPENAI_API_KEY to backend/.env.")
+        raise HTTPException(400, ai.off_message())
     if not sn.enqueue(l.id, "manual", who, b.audit):
         raise HTTPException(400, "This link is already being checked.")
     return {"queued": True}

@@ -3,16 +3,14 @@
 An entry gets one primary category (where it sits in the document) and up to two secondary categories
 (it also shows under those in the UI and is tagged with them for the chatbot), because one piece of content
 often answers questions from two angles, e.g. "Credit by Exam fees" is both Testing and Tuition & Fees.
-Rules are keyword based; set OPENAI_API_KEY to let a model decide instead (rules remain the fallback).
+Rules are keyword based; set an AI key (see app/ai.py) to let a model decide instead (rules remain the fallback).
 """
 from __future__ import annotations
 
-import json
 import re
 
-import httpx
 
-from .config import CATEGORIZE_MODEL, OPENAI_API_KEY
+from . import ai
 
 COLORS = ["blue", "emerald", "amber", "violet", "rose", "cyan", "orange", "teal", "indigo", "pink", "lime", "slate"]
 
@@ -123,13 +121,8 @@ def _llm_batch(cats, names: dict, page_title: str, url: str, batch: list[dict]) 
               + "\n".join(f"- {c.name}: {c.description}" for c in cats))
     user = f"PAGE: {page_title} ({url})\n\n" + "\n\n".join(
         f"SECTION {i}: {s['title']}\n{s['content'][:700]}" for i, s in enumerate(batch, 1))
-    r = httpx.post("https://api.openai.com/v1/chat/completions", timeout=35,
-                   headers={"Authorization": f"Bearer {OPENAI_API_KEY}"},
-                   json={"model": CATEGORIZE_MODEL, "temperature": 0, "response_format": {"type": "json_object"},
-                         "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]})
-    r.raise_for_status()
     out = {}
-    for row in json.loads(r.json()["choices"][0]["message"]["content"]).get("sections", []):
+    for row in ai.ask_json(system, user, kind="small", max_tokens=2000, timeout=35).get("sections", []):
         n = row.get("n")
         if not isinstance(n, int) or not 1 <= n <= len(batch):
             continue
@@ -142,7 +135,7 @@ def _llm_batch(cats, names: dict, page_title: str, url: str, batch: list[dict]) 
 def by_llm(cats, page_title: str, url: str, sections: list[dict]) -> dict[str, tuple[int | None, list[int]]] | None:
     """Returns {section key: (primary, secondary)} for the sections the model answered; None when it is unavailable.
     Sections it skipped are simply absent, so the caller falls back to the keyword rules for those."""
-    if not OPENAI_API_KEY or not sections:
+    if not ai.enabled() or not sections:
         return None
     names = {c.name.lower(): c.id for c in cats}
     out: dict = {}

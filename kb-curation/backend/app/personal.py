@@ -26,7 +26,8 @@ from pydantic import BaseModel
 from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
-from .config import DATA_DIR, OPENAI_API_KEY, PERSONAL_EMBED_MODEL, PERSONAL_MAX_FILE_MB, PERSONAL_MODEL
+from . import ai
+from .config import DATA_DIR, OPENAI_API_KEY, PERSONAL_EMBED_MODEL, PERSONAL_MAX_FILE_MB
 from .db import SessionLocal, get_db
 from .models import PkChat, PkChunk, PkMessage, PkSource, User, now
 from .users import current_user
@@ -294,18 +295,15 @@ SYSTEM = ("You answer questions from a person's own private documents and notes.
 def answer(question: str, passages: list[dict], history: list[dict]) -> str:
     if not passages:
         return "I could not find anything about that in the selected sources."
-    if not OPENAI_API_KEY:
+    if not ai.enabled():
         return "The AI is off on this server, so here are the passages that match best:\n\n" + "\n\n".join(
             f"[{i}] {p['title']}\n{p['text'][:500]}" for i, p in enumerate(passages[:4], 1))
     ctx = "\n\n".join(f"[{i}] From “{p['title']}”:\n{p['text']}" for i, p in enumerate(passages, 1))
-    msgs = [{"role": "system", "content": SYSTEM}, *history[-6:], {"role": "user", "content": f"Passages:\n\n{ctx}\n\nQuestion: {question}"}]
+    msgs = [*history[-6:], {"role": "user", "content": f"Passages:\n\n{ctx}\n\nQuestion: {question}"}]
     try:
-        r = httpx.post("https://api.openai.com/v1/chat/completions", timeout=120, headers={"Authorization": f"Bearer {OPENAI_API_KEY}"},
-                       json={"model": PERSONAL_MODEL, "temperature": 0.1, "messages": msgs})
-        r.raise_for_status()
-        return r.json()["choices"][0]["message"]["content"].strip()
-    except (httpx.HTTPError, KeyError, IndexError, ValueError, AttributeError) as e:
-        raise PkError(f"The AI did not answer ({type(e).__name__}). Try again in a moment.") from e
+        return ai.ask(SYSTEM, msgs, kind="personal", max_tokens=4000, timeout=120, temperature=0.1)
+    except ai.AIError as e:
+        raise PkError(f"The AI did not answer ({e}). Try again in a moment.") from e
 
 
 # ── API: everything below is the signed-in person's own ───────────────────────
@@ -338,7 +336,7 @@ def sources(user: User = Depends(current_user), db: Session = Depends(get_db)):
     from sqlalchemy.orm import defer
     rows = db.execute(select(PkSource, func.length(PkSource.text)).options(defer(PkSource.text))    # the list is polled: never pull the texts
                       .where(PkSource.user_id == user.id).order_by(PkSource.updated_at.desc())).all()
-    return {"sources": [source_dict(s, chars=n or 0) for s, n in rows], "ai": bool(OPENAI_API_KEY), "max_file_mb": PERSONAL_MAX_FILE_MB,
+    return {"sources": [source_dict(s, chars=n or 0) for s, n in rows], "ai": ai.enabled(), "max_file_mb": PERSONAL_MAX_FILE_MB,
             "types": sorted(TYPES), "bytes": sum(s.size for s, _ in rows)}
 
 

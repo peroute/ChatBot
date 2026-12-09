@@ -6,7 +6,6 @@ information the chatbot was never meant to have, and is flagged so it can be rej
 """
 from __future__ import annotations
 
-import json
 import re
 import subprocess
 import time
@@ -17,7 +16,8 @@ import numpy as np
 from sqlalchemy import case, select, update
 from sqlalchemy.orm import Session
 
-from .config import CATEGORIZE_MODEL, OPENAI_API_KEY
+from . import ai
+from .config import OPENAI_API_KEY
 from .db import SessionLocal
 from .models import Chatbot, Entry, ScopeChunk, ScopeTopic
 
@@ -162,7 +162,7 @@ BAND = (0.45, 0.72)          # scores in this range are borderline: an AI reads 
 
 def judge(topic_names: list[str], entries: list[Entry]) -> dict[int, bool]:
     """Ask a model whether borderline entries are the kind of fact the SME's topics cover. Returns {entry id: verdict}."""
-    if not OPENAI_API_KEY or not entries:
+    if not ai.enabled() or not entries:
         return {}
     system = ("You decide whether sections scraped from a website belong in a chatbot knowledge base. The knowledge base is written by a "
               "subject-matter expert and covers exactly these topics: " + "; ".join(topic_names) + ". A section belongs if it states facts, "
@@ -175,11 +175,7 @@ def judge(topic_names: list[str], entries: list[Entry]) -> dict[int, bool]:
         body = "\n\n".join(f"{i + 1}. {entry_text(e)[:420]}" for i, e in enumerate(batch))
         for attempt in range(3):
             try:
-                r = httpx.post("https://api.openai.com/v1/chat/completions", timeout=60, headers={"Authorization": f"Bearer {OPENAI_API_KEY}"},
-                               json={"model": CATEGORIZE_MODEL, "temperature": 0, "response_format": {"type": "json_object"},
-                                     "messages": [{"role": "system", "content": system}, {"role": "user", "content": body}]})
-                r.raise_for_status()
-                res = json.loads(r.json()["choices"][0]["message"]["content"])["results"]
+                res = ai.ask_json(system, body, kind="small", max_tokens=1500, timeout=60)["results"]
                 return {batch[int(x["n"]) - 1].id: bool(x["in"]) for x in res if 1 <= int(x["n"]) <= len(batch)}
             except Exception:                                 # noqa: BLE001
                 time.sleep(2)

@@ -10,14 +10,12 @@ A person can overrule a failed check from the Pages screen ("Put back into crawl
 """
 from __future__ import annotations
 
-import json
 import re
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 
-import httpx
 
-from .config import CATEGORIZE_MODEL, OPENAI_API_KEY
+from . import ai
 
 SOFT_404 = re.compile(r"page (was )?not found|error 404|\b404\b.{0,30}(error|not found)|no longer (available|exists)|page (has|was) (been )?(moved|removed|deleted)|"
                       r"can.t find (the|that) page|does not exist", re.I)
@@ -72,13 +70,8 @@ KIND_LABEL = {"no_information": "No useful information", "outdated": "Outdated",
 
 def _ai_one(audience: str, url: str, data: dict) -> dict | None:
     try:
-        r = httpx.post("https://api.openai.com/v1/chat/completions", timeout=35,
-                       headers={"Authorization": f"Bearer {OPENAI_API_KEY}"},
-                       json={"model": CATEGORIZE_MODEL, "temperature": 0, "response_format": {"type": "json_object"},
-                             "messages": [{"role": "system", "content": AI_SYSTEM.format(audience=audience, today=date.today().isoformat())},
-                                          {"role": "user", "content": f"URL: {url}\nTITLE: {data['title']}\n\n{data['text'][:3500]}"}]})
-        r.raise_for_status()
-        j = json.loads(r.json()["choices"][0]["message"]["content"])
+        j = ai.ask_json(AI_SYSTEM.format(audience=audience, today=date.today().isoformat()),
+                        f"URL: {url}\nTITLE: {data['title']}\n\n{data['text'][:3500]}", kind="small", max_tokens=500, timeout=35)
         kind = j.get("kind") if j.get("kind") in KIND_LABEL else ("useful" if j.get("useful") else "no_information")
         ok = bool(j.get("useful", True))
         reason = str(j.get("reason") or "").strip()[:200]
@@ -89,7 +82,7 @@ def _ai_one(audience: str, url: str, data: dict) -> dict | None:
 
 def ai_checks(audience: str, pages: list[tuple[str, dict]], on_progress=None) -> dict[str, dict]:
     """{url: check} for the pages the model answered. Pages it could not judge are left out (and so kept)."""
-    if not OPENAI_API_KEY or not pages:
+    if not ai.enabled() or not pages:
         return {}
     out: dict[str, dict] = {}
     with ThreadPoolExecutor(max_workers=8) as pool:

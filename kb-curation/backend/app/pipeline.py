@@ -357,7 +357,7 @@ def execute(run_id: int) -> None:
                 src.next_run_at = now() + timedelta(hours=src.schedule_hours)
             db.commit()
             run.stage = "discovering"
-        if stats["entries_new"] and categorize.OPENAI_API_KEY:
+        if stats["entries_new"] and categorize.ai.enabled():
             run.stage, run.progress = "categorising", {}
             db.commit()
             recategorize(bot.id, since=run.started_at)

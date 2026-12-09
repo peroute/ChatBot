@@ -8,13 +8,10 @@ Nothing is applied here: the caller turns decisions into proposals that a person
 """
 from __future__ import annotations
 
-import json
 import re
 import time
 
-import httpx
-
-from .config import OPENAI_API_KEY, SN_MODEL
+from . import ai
 
 FORMAT = ("Article format, one item per line: '## ' or '### ' headings, plain sentences, '- ' bullets, '1. ' numbered steps, "
           "table rows as 'cell | cell', links as [text](url), images on their own line as ![alt](src).")
@@ -25,32 +22,24 @@ MAX_ARTICLE = 40000
 MAX_PAGE = 30000
 
 
-class AIError(Exception):
-    pass
+AIError = ai.AIError
 
 
 def enabled() -> bool:
-    return bool(OPENAI_API_KEY)
+    return ai.enabled()
 
 
 def _chat(system: str, user: str, timeout: int = 180) -> dict:
-    if not OPENAI_API_KEY:
-        raise AIError("AI is off: add OPENAI_API_KEY to backend/.env.")
     last: Exception | None = None
     for attempt in range(3):
         try:
-            r = httpx.post("https://api.openai.com/v1/chat/completions", timeout=timeout,
-                           headers={"Authorization": f"Bearer {OPENAI_API_KEY}"},
-                           json={"model": SN_MODEL, "temperature": 0, "response_format": {"type": "json_object"},
-                                 "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]})
-            if r.status_code in (429, 500, 502, 503, 504):
-                raise httpx.HTTPStatusError(f"OpenAI {r.status_code}", request=r.request, response=r)
-            r.raise_for_status()
-            return json.loads(r.json()["choices"][0]["message"]["content"])
-        except (httpx.HTTPError, json.JSONDecodeError, KeyError) as e:
+            return ai.ask_json(system, user, timeout=timeout)
+        except ai.AIError as e:
+            if not e.retry:
+                raise
             last = e
             time.sleep(2 * (attempt + 1) ** 2)
-    raise AIError(f"The AI did not answer ({type(last).__name__}: {last})")
+    raise AIError(f"The AI did not answer ({last})")
 
 
 def _diff_text(diff: list[dict]) -> str:
