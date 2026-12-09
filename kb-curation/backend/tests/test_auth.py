@@ -45,7 +45,7 @@ class FakeDB:
 
 @pytest.fixture
 def jane() -> User:
-    return User(id=1, name="Jane Doe", password_hash=hash_password("correct horse"))
+    return User(id=1, name="Jane Doe", password_hash=hash_password("correct horse"), personal_kb=True, pk_can_create=True)   # as a stored row
 
 
 def client_with(db: FakeDB, token: str | None = None) -> TestClient:
@@ -125,7 +125,8 @@ def test_login_sets_httponly_cookie_and_stores_only_the_hash(jane: User) -> None
 def test_valid_session_gives_me(jane: User) -> None:
     s = LoginSession(token_hash=token_hash("tok"), user_id=1, expires_at=now() + timedelta(days=1))
     r = client_with(FakeDB(user=jane, session=s), "tok").get("/api/me")
-    assert r.status_code == 200 and r.json() == {"id": 1, "name": "Jane Doe", "is_admin": False}
+    assert r.status_code == 200 and r.json() == {"id": 1, "name": "Jane Doe", "is_admin": False, "personal_kb": True,
+                                          "pk_can_create": True, "pk_only": True}   # no curation access: Personal KB only
 
 
 def test_expired_session_is_refused_and_removed(jane: User) -> None:

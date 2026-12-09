@@ -198,7 +198,12 @@ def logout(response: Response, kb_session: str | None = Cookie(default=None), db
 
 @api.get("/api/me")
 def me(user: User = Depends(current_user)):
-    return {"id": user.id, "name": user.name, "is_admin": bool(user.is_admin)}
+    """Who is signed in. The Personal KB switches are what applies (an admin has both); pk_only: Personal KB is all
+    they can use, so sign-in takes them straight there."""
+    pk = bool(user.is_admin or user.personal_kb)
+    return {"id": user.id, "name": user.name, "is_admin": bool(user.is_admin), "personal_kb": pk,
+            "pk_can_create": bool(user.is_admin or user.pk_can_create),
+            "pk_only": pk and not user.is_admin and not user.kb_ids and not user.cat_ids}
 
 
 @api.post("/api/me/password")
@@ -1021,8 +1026,8 @@ def sync_document(bot: Chatbot = Depends(get_bot), db: Session = Depends(get_db)
 
 
 # ── users (admin) ─────────────────────────────────────────────────────────────
-# Admins add users with a starting password; users change it themselves in Settings. A forgotten password means
-# delete and add again (History stores names as text, so it stays linked).
+# Admins add users with a starting password; users change it themselves in Settings. For a forgotten password an
+# admin sets a new one, which signs that user out everywhere. Names can't change: History stores them as text.
 
 class NewUserIn(BaseModel):
     name: str
@@ -1030,17 +1035,22 @@ class NewUserIn(BaseModel):
     is_admin: bool = False
     kb_ids: list[int] = []
     cat_ids: list[int] = []
+    personal_kb: bool = True
+    pk_can_create: bool = True
 
 
 class UserIn(BaseModel):
     is_admin: bool | None = None
     kb_ids: list[int] | None = None
     cat_ids: list[int] | None = None
+    personal_kb: bool | None = None
+    pk_can_create: bool | None = None
+    password: str | None = None       # a new password, set by an admin
 
 
 def user_dict(u: User) -> dict:
     return {"id": u.id, "name": u.name, "is_admin": bool(u.is_admin), "kb_ids": u.kb_ids or [], "cat_ids": u.cat_ids or [],
-            "created_at": u.created_at}
+            "personal_kb": bool(u.personal_kb), "pk_can_create": bool(u.pk_can_create), "created_at": u.created_at}
 
 
 def _kb_ids(db: Session, ids: list[int]) -> list[int]:
@@ -1088,7 +1098,7 @@ def create_user(b: NewUserIn, _: User = Depends(require_admin), db: Session = De
     if len(b.password) < MIN_PASSWORD:
         raise HTTPException(400, f"Password must be at least {MIN_PASSWORD} characters.")
     u = User(name=name, password_hash=hash_password(b.password), is_admin=b.is_admin, kb_ids=_kb_ids(db, b.kb_ids),
-             cat_ids=_cat_ids(db, b.cat_ids))
+             cat_ids=_cat_ids(db, b.cat_ids), personal_kb=b.personal_kb, pk_can_create=b.pk_can_create)
     db.add(u)
     db.commit()
     return user_dict(u)
@@ -1099,6 +1109,17 @@ def update_user(uid: int, b: UserIn, me: User = Depends(require_admin), db: Sess
     u = _user(db, uid)
     if b.is_admin is False and u.id == me.id:
         raise HTTPException(400, "You can't remove your own admin access.")
+    if b.password is not None:
+        if u.id == me.id:
+            raise HTTPException(400, "Change your own password in Settings.")
+        if len(b.password) < MIN_PASSWORD:
+            raise HTTPException(400, f"Password must be at least {MIN_PASSWORD} characters.")
+        u.password_hash = hash_password(b.password)
+        db.execute(delete(LoginSession).where(LoginSession.user_id == u.id))   # signed out everywhere
+    if b.personal_kb is not None:
+        u.personal_kb = b.personal_kb
+    if b.pk_can_create is not None:
+        u.pk_can_create = b.pk_can_create
     if b.is_admin is not None:
         u.is_admin = b.is_admin
     if b.kb_ids is not None:
