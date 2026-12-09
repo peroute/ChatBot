@@ -15,8 +15,8 @@ from pydantic import BaseModel
 from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
-from . import categorize, cb_api, chatbot_kb, docgen, gdocs, pipeline, publish, review, scope, servicenow, sn_api, personal
-from .config import DATA_DIR, EXTRA_ORIGINS, OPENAI_API_KEY, WEB_ORIGIN
+from . import ai, categorize, cb_api, chatbot_kb, docgen, gdocs, pipeline, publish, review, scope, servicenow, sn_api, personal
+from .config import DATA_DIR, EXTRA_ORIGINS, WEB_ORIGIN
 from .crawler import canon
 from .db import Base, SessionLocal, engine, get_db
 from .diffing import line_diff
@@ -598,7 +598,7 @@ def categories(bot: Chatbot = Depends(get_bot), db: Session = Depends(get_db)):
         for i in s["secondary_ids"]:
             if i in counts:
                 counts[i]["also"] += 1
-    return {"categories": [{**cat_dict(c), **counts[c.id]} for c in cats], "uncategorized": none, "ai": bool(OPENAI_API_KEY)}
+    return {"categories": [{**cat_dict(c), **counts[c.id]} for c in cats], "uncategorized": none, "ai": ai.enabled()}
 
 
 @api.post("/api/chatbots/{key}/categories", dependencies=OLD)
@@ -656,8 +656,8 @@ def delete_category(cid: int, user: User = Depends(current_user), who: str = Dep
 
 @api.post("/api/chatbots/{key}/recategorize", dependencies=OLD)
 def recategorize(bot: Chatbot = Depends(get_bot), who: str = Depends(actor), db: Session = Depends(get_db)):
-    if not OPENAI_API_KEY:
-        raise HTTPException(400, "AI categorisation is off: add OPENAI_API_KEY to backend/.env and restart.")
+    if not ai.enabled():
+        raise HTTPException(400, "AI categorisation is off: add an AI key to backend/.env and restart.")
     r = pipeline.recategorize(bot.id)
     record(db, bot.id, "settings", "recategorized", who, f"Re-filed waiting entries with AI: {r['moved']} of {r['entries']} moved to another category")
     db.commit()
@@ -843,7 +843,7 @@ def scope_dict(bot: Chatbot, db: Session) -> dict:
             stat[tid]["matched"] += n
             stat[tid]["approved" if st == "approved" else "waiting"] += n
     return {"enabled": bool(topics), "threshold": bot.scope_threshold or scope.DEFAULT_THRESHOLD, "default_threshold": scope.DEFAULT_THRESHOLD,
-            "ai": bool(OPENAI_API_KEY), "outside": outside,
+            "ai": ai.enabled(), "outside": outside,
             "topics": [{"id": t.id, "name": t.name, "group": t.group, "words": t.words, **stat[t.id]} for t in topics]}
 
 
@@ -981,7 +981,7 @@ def doc_dict(bot: Chatbot, db: Session) -> dict:
     return {"gdoc_url": bot.gdoc_url, "gdoc_id": fid, "google_connected": gdocs.configured(), "service_email": gdocs.service_email(),
             "synced_version": bot.gdoc_synced_version, "synced_at": bot.gdoc_synced_at, "error": bot.gdoc_error,
             "latest_version": v.number if v else None, "published_at": v.created_at if v else None,
-            "llm_categorizer": bool(OPENAI_API_KEY)}
+            "llm_categorizer": ai.enabled()}
 
 
 @api.get("/api/chatbots/{key}/document")

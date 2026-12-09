@@ -10,6 +10,12 @@ DATABASE_URL = os.getenv("DATABASE_URL", "postgresql+psycopg://localhost:5432/kb
 WEB_ORIGIN = os.getenv("WEB_ORIGIN", "http://localhost:3010")
 DATA_DIR = Path(os.getenv("KB_DATA_DIR", ROOT / "data"))
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "")
+# Who writes: "anthropic" (Claude) or "openai". Search indexing (embeddings) always uses OpenAI. See app/ai.py.
+AI_PROVIDER = os.getenv("AI_PROVIDER", "openai").strip().lower()
+ANTHROPIC_API_KEY = os.getenv("ANTHROPIC_API_KEY", "").strip()
+ANTHROPIC_MODEL = os.getenv("KB_ANTHROPIC_MODEL", "claude-opus-5-5")              # article proposals, Personal KB answers
+ANTHROPIC_SMALL_MODEL = os.getenv("KB_ANTHROPIC_SMALL_MODEL", "claude-haiku-5-5")  # quick sorting jobs
+ANTHROPIC_EFFORT = os.getenv("KB_ANTHROPIC_EFFORT", "medium")                      # low | medium | high: how hard Claude thinks
 CATEGORIZE_MODEL = os.getenv("KB_CATEGORIZE_MODEL", "gpt-4o-mini")
 SN_MODEL = os.getenv("KB_SN_MODEL", "gpt-4.1")                  # reconciles ServiceNow articles with linked pages
 SN_IMPORT_TOKEN = os.getenv("SN_IMPORT_TOKEN", "")                # one-time import from the browser; empty = import off

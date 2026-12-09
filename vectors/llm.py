@@ -12,12 +12,120 @@ load_dotenv()
 _client = AsyncOpenAI(api_key=os.getenv("OPENAI_API_KEY", ""))
 _DEBUG = os.getenv("DEBUG", "false").lower() == "true"
 
+# ── Provider switch ───────────────────────────────────────────────────────────
+# AI_PROVIDER=anthropic answers with Claude; anything else (or no Anthropic key)
+# answers with OpenAI. Search indexing (embeddings.py) always uses OpenAI:
+# Anthropic has no embeddings API, so switching never needs a re-index.
+AI_PROVIDER = os.getenv("AI_PROVIDER", "openai").strip().lower()
+_ANTHROPIC_API_KEY = os.getenv("ANTHROPIC_API_KEY", "").strip()
+# How hard Claude thinks before answering (low | medium | high). The evidence is
+# already in the prompt, so low keeps the first words quick.
+_ANTHROPIC_EFFORT = os.getenv("ANTHROPIC_EFFORT", "low").strip().lower()
+# Thinking counts toward max_tokens on Claude, so leave room for it on top of the answer.
+_ANTHROPIC_THINKING_ROOM = 6000
+# How long Claude keeps an agent's system prompt cached: "1h" or "5m". Full-KB agents send the whole knowledge base
+# with every question (about 250,000 tokens for K-12), so a question that misses the cache costs about 20 times
+# one that hits it. An hour suits a chatbot that gets a few questions an hour; 5m is cheaper only when it is busy.
+_ANTHROPIC_CACHE = {"type": "ephemeral", "ttl": "1h"} if os.getenv("ANTHROPIC_CACHE_TTL", "1h").strip() == "1h" else {"type": "ephemeral"}
+_anthropic_client = None
+
+
+def llm_provider() -> str:
+    return "anthropic" if AI_PROVIDER == "anthropic" and _ANTHROPIC_API_KEY else "openai"
+
+
+def _claude():
+    global _anthropic_client
+    if _anthropic_client is None:
+        from anthropic import AsyncAnthropic  # only needed when Claude is the provider
+
+        _anthropic_client = AsyncAnthropic(api_key=_ANTHROPIC_API_KEY, max_retries=1)
+    return _anthropic_client
+
+
+class LLMDeclined(Exception):
+    """The model gave no usable answer (declined, or ran out of room): try the next model."""
+
+    status_code = 400
+
+
+def _claude_request(model: str, messages: list[dict], max_completion_tokens: int, json_mode: bool) -> tuple[dict, bool]:
+    """The same request as Claude takes it: (keyword arguments, use the beta endpoint)."""
+    system = "\n\n".join(m["content"] for m in messages if m["role"] == "system" and m.get("content"))
+    if json_mode:
+        system += "\n\nReply with the JSON object only: no code fence and no text before or after it."
+    turns = [{"role": m["role"], "content": m["content"]} for m in messages
+             if m["role"] in ("user", "assistant") and (m.get("content") or "").strip()]
+    while turns and turns[0]["role"] != "user":       # Claude wants the conversation to open with the user
+        turns.pop(0)
+    kwargs: dict = {
+        "model": model,
+        # The system prompt (rules plus, for full-KB answers, the whole knowledge base) is the same for every
+        # request to an agent: mark it cacheable so repeat questions read it at a tenth of the price.
+        "system": [{"type": "text", "text": system, "cache_control": _ANTHROPIC_CACHE}],
+        "messages": turns,
+    }
+    if model.startswith("claude-haiku"):
+        kwargs["thinking"] = {"type": "disabled"}     # routing and yes/no checks: answer straight away
+        kwargs["max_tokens"] = max(max_completion_tokens, 120)
+    else:
+        kwargs["output_config"] = {"effort": _ANTHROPIC_EFFORT}
+        kwargs["max_tokens"] = max_completion_tokens + _ANTHROPIC_THINKING_ROOM
+    beta = model.startswith(("claude-opus-5-5", "claude-sonnet-5-5", "claude-fable-5"))
+    if beta:
+        # If a safety check declines a request, Anthropic re-runs it on a fallback model inside the same call.
+        kwargs["betas"] = ["server-side-fallback-2026-07-01"]
+        kwargs["fallbacks"] = "default"
+    return kwargs, beta
+
+
+def _claude_text(message) -> str:
+    text = "".join(b.text for b in message.content if b.type == "text")
+    if message.stop_reason == "refusal" or (message.stop_reason == "max_tokens" and not text.strip()):
+        raise LLMDeclined(f"{message.model} gave no answer ({message.stop_reason})")
+    return text
+
+
+async def _complete(*, model: str, messages: list[dict], max_completion_tokens: int, temperature: float = 0,
+                    response_format: dict | None = None) -> str:
+    """One reply as text, from whichever provider is switched on."""
+    if llm_provider() == "anthropic":
+        kwargs, beta = _claude_request(model, messages, max_completion_tokens, bool(response_format))
+        api = _claude().beta.messages if beta else _claude().messages
+        return _claude_text(await api.create(**kwargs))
+    kwargs = {"model": model, "messages": messages, "temperature": temperature, "max_completion_tokens": max_completion_tokens}
+    if response_format:
+        kwargs["response_format"] = response_format
+    response = await _client.chat.completions.create(**kwargs)
+    return (response.choices[0].message.content if response.choices else "") or ""
+
+
+async def _stream(*, model: str, messages: list[dict], max_completion_tokens: int, temperature: float = 0):
+    """The reply as it is written, piece by piece, from whichever provider is switched on."""
+    if llm_provider() == "anthropic":
+        kwargs, beta = _claude_request(model, messages, max_completion_tokens, False)
+        api = _claude().beta.messages if beta else _claude().messages
+        async with api.stream(**kwargs) as stream:
+            async for text in stream.text_stream:
+                yield text
+            _claude_text(await stream.get_final_message())      # raises when nothing usable came back
+        return
+    stream = await _client.chat.completions.create(
+        model=model, messages=messages, temperature=temperature, max_completion_tokens=max_completion_tokens, stream=True)
+    async for chunk in stream:
+        delta = chunk.choices[0].delta.content if chunk.choices else None
+        if delta:
+            yield delta
+
+
 def _parse_model_list(value: str) -> list[str]:
     return [m.strip() for m in (value or "").split(",") if m.strip()]
 
 
 def get_answer_models() -> list[str]:
     """Ordered, deployable answer models (override with OPENAI_CHAT_MODELS)."""
+    if llm_provider() == "anthropic":
+        return _parse_model_list(os.getenv("ANTHROPIC_CHAT_MODELS", "")) or ["claude-opus-5-5", "claude-sonnet-5-5"]
     env_models = os.getenv("OPENAI_CHAT_MODELS", "").strip()
     if env_models:
         return _parse_model_list(env_models)
@@ -29,6 +137,8 @@ def get_answer_models() -> list[str]:
 
 def get_utility_models() -> list[str]:
     """Smaller models for routing, clarification, and answer verification."""
+    if llm_provider() == "anthropic":
+        return _parse_model_list(os.getenv("ANTHROPIC_UTILITY_MODELS", "")) or ["claude-haiku-5-5", "claude-sonnet-5-5"]
     env_models = os.getenv("OPENAI_UTILITY_MODELS", "").strip()
     if env_models:
         return _parse_model_list(env_models)
@@ -36,6 +146,8 @@ def get_utility_models() -> list[str]:
 
 
 def get_verifier_models() -> list[str]:
+    if llm_provider() == "anthropic":
+        return _parse_model_list(os.getenv("ANTHROPIC_VERIFIER_MODELS", "")) or ["claude-opus-5-5", "claude-sonnet-5-5"]
     env_models = os.getenv("OPENAI_VERIFIER_MODELS", "").strip()
     if env_models:
         return _parse_model_list(env_models)
@@ -166,7 +278,7 @@ def _debug_footer(chunks: list[dict]) -> str:
 
 def _is_quota_error(e: Exception) -> bool:
     err = str(e)
-    return "insufficient_quota" in err or "rate_limit" in err.lower() or "429" in err
+    return "insufficient_quota" in err or "rate_limit" in err.lower() or "429" in err or "overloaded" in err.lower()
 
 
 def _is_model_fallback_error(e: Exception) -> bool:
@@ -275,14 +387,13 @@ async def classify_crisis(message: str) -> bool | None:
     ]
     for model_name in get_utility_models():
         try:
-            response = await _client.chat.completions.create(
+            content = await _complete(
                 model=model_name,
                 messages=messages,
                 temperature=0,
                 max_completion_tokens=20,
                 response_format={"type": "json_object"},
             )
-            content = response.choices[0].message.content if response.choices else ""
             parsed = _parse_json_object(content or "")
             if isinstance(parsed.get("crisis"), bool):
                 return parsed["crisis"]
@@ -315,14 +426,13 @@ async def resolve_intent(
     analyzer_error = "invalid_response"
     for model_name in get_utility_models():
         try:
-            response = await _client.chat.completions.create(
+            content = await _complete(
                 model=model_name,
                 messages=messages,
                 temperature=0.1,
                 max_completion_tokens=350,
                 response_format={"type": "json_object"},
             )
-            content = response.choices[0].message.content if response.choices else ""
             parsed = _parse_json_object(content or "")
             action = str(parsed.get("action", "")).strip().lower()
             rewritten = str(parsed.get("rewritten_query", "")).strip()
@@ -414,7 +524,7 @@ heading supports it. Return JSON only as {{"topics":["...", "..."]}}."""
 
     for model_name in get_utility_models():
         try:
-            response = await _client.chat.completions.create(
+            content = await _complete(
                 model=model_name,
                 messages=[
                     {"role": "system", "content": system},
@@ -424,7 +534,6 @@ heading supports it. Return JSON only as {{"topics":["...", "..."]}}."""
                 max_completion_tokens=700,
                 response_format={"type": "json_object"},
             )
-            content = response.choices[0].message.content if response.choices else ""
             parsed = _parse_json_object(content or "")
             topics = parsed.get("topics", [])
             if not isinstance(topics, list):
@@ -516,7 +625,7 @@ Use only IDs listed for that specific topic; never write new subtopics."""
 
     for model_name in get_utility_models():
         try:
-            response = await _client.chat.completions.create(
+            content = await _complete(
                 model=model_name,
                 messages=[
                     {"role": "system", "content": system},
@@ -526,7 +635,6 @@ Use only IDs listed for that specific topic; never write new subtopics."""
                 max_completion_tokens=1800,
                 response_format={"type": "json_object"},
             )
-            content = response.choices[0].message.content if response.choices else ""
             parsed = _parse_json_object(content or "")
             items = parsed.get("topics", [])
             if not isinstance(items, list):
@@ -589,13 +697,12 @@ request, list unsupported services, or say the information is unavailable."""
 
     for model_name in get_utility_models():
         try:
-            response = await _client.chat.completions.create(
+            content = await _complete(
                 model=model_name,
                 messages=messages,
                 temperature=0.2,
                 max_completion_tokens=180,
             )
-            content = response.choices[0].message.content if response.choices else ""
             clarification = (content or "").strip()
             if clarification:
                 return clarification
@@ -789,14 +896,13 @@ async def _verify_answer(
     ]
     for model_name in get_verifier_models():
         try:
-            response = await _client.chat.completions.create(
+            content = await _complete(
                 model=model_name,
                 messages=messages,
                 temperature=0,
                 max_completion_tokens=2200,
                 response_format={"type": "json_object"},
             )
-            content = response.choices[0].message.content if response.choices else ""
             parsed = _parse_json_object(content or "")
             verified = str(parsed.get("answer", "")).strip()
             if verified:
@@ -860,18 +966,16 @@ async def stream_answer(
                 # much lower time-to-first-token — used by the full-KB-context
                 # pipeline, which already has the whole KB as evidence and
                 # relies on the system prompt's own grounding rules instead.
-                stream = await _client.chat.completions.create(
+                stream = _stream(
                     model=model_name,
                     messages=messages,
                     temperature=0.2,
                     max_completion_tokens=2048,
-                    stream=True,
                 )
                 link_guard = _LinkGuard(
                     "\n".join(c.get("text", "") for c in chunks) + "\n" + guardrails
                 )
-                async for chunk in stream:
-                    delta = chunk.choices[0].delta.content if chunk.choices else None
+                async for delta in stream:
                     if delta:
                         piece = link_guard.feed(delta)
                         if piece:
@@ -885,15 +989,13 @@ async def stream_answer(
                 return
 
             full = ""
-            stream = await _client.chat.completions.create(
+            stream = _stream(
                 model=model_name,
                 messages=messages,
                 temperature=0.2,
                 max_completion_tokens=2048,
-                stream=True,
             )
-            async for chunk in stream:
-                delta = chunk.choices[0].delta.content if chunk.choices else None
+            async for delta in stream:
                 if delta:
                     full += delta
 

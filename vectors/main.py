@@ -38,6 +38,7 @@ from llm import (
     classify_crisis,
     generate_clarification,
     get_answer_models,
+    llm_provider,
     resolve_intent,
     stream_answer,
 )
@@ -402,7 +403,8 @@ KB_ENABLE_IMAGES = os.getenv("KB_ENABLE_IMAGES", "false").strip().lower() in {"1
 # (missed chunks, misattributed headings) get a permanent fix. Does not
 # replace the RAG path — flip off to go back to it.
 FULL_KB_CONTEXT_MODE = os.getenv("FULL_KB_CONTEXT_MODE", "false").strip().lower() in {"1", "true", "yes", "y"}
-FULL_KB_CONTEXT_MODEL = os.getenv("FULL_KB_CONTEXT_MODEL", "gpt-4.1")
+# With Claude switched on (AI_PROVIDER=anthropic) the answer model is Claude's; FULL_KB_CONTEXT_MODEL names the OpenAI one.
+FULL_KB_CONTEXT_MODEL = get_answer_models()[0] if llm_provider() == "anthropic" else os.getenv("FULL_KB_CONTEXT_MODEL", "gpt-4.1")
 # Fraction of full-context answers re-checked by the verifier in the background,
 # for logging only (logs/audit/answer_audit.jsonl). Each audit re-sends the whole
 # KB to the verifier, so keep this low; 0 disables it.
