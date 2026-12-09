@@ -1,11 +1,17 @@
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import json
 import os
 import re
+import sys
+import time
 from dotenv import load_dotenv
 from openai import AsyncOpenAI
+
+import ai_routing
+from ai_usage import record as record_usage
 
 load_dotenv()
 
@@ -30,8 +36,24 @@ _ANTHROPIC_CACHE = {"type": "ephemeral", "ttl": "1h"} if os.getenv("ANTHROPIC_CA
 _anthropic_client = None
 
 
-def llm_provider() -> str:
+def _env_provider() -> str:
     return "anthropic" if AI_PROVIDER == "anthropic" and _ANTHROPIC_API_KEY else "openai"
+
+
+def _routing() -> dict | None:
+    """The Operations Console's provider and models for the agent being served, if it set any (see ai_routing)."""
+    return ai_routing.choice("chatbot", _find_agent(),
+                             keys={"anthropic": bool(_ANTHROPIC_API_KEY), "openai": bool(os.getenv("OPENAI_API_KEY", ""))})
+
+
+def llm_provider() -> str:
+    routed = _routing()
+    return routed["provider"] if routed else _env_provider()
+
+
+def llm_routing_active() -> bool:
+    """Whether the Operations Console chose this agent's provider and models (otherwise .env decides)."""
+    return _routing() is not None
 
 
 def _claude():
@@ -86,72 +108,179 @@ def _claude_text(message) -> str:
     return text
 
 
+# ── Usage records ─────────────────────────────────────────────────────────────
+# Each Claude call prints one AI_USAGE line (tokens, model, which agent and which job; never any text) that the
+# Compass Operations Console turns into spend per agent, job and model. The agent comes from the request
+# (set_agent, called by /chat); calls made outside a request find it from an `agent_name` in the calling code.
+_current_agent: contextvars.ContextVar[str | None] = contextvars.ContextVar("chatbot_agent", default=None)
+
+
+def set_agent(agent_name: str | None) -> None:
+    _current_agent.set(agent_name)
+
+
+def _find_agent(frame=None) -> str | None:
+    """The agent being served: set by /chat, or an `agent_name` in the code that asked (background jobs)."""
+    agent = _current_agent.get()
+    if agent:
+        return agent
+    probe = frame or sys._getframe(1)
+    for _ in range(8):
+        if probe is None:
+            break
+        for name in ("agent_name", "agent_id"):
+            value = probe.f_locals.get(name)
+            if isinstance(value, str) and value:
+                return value
+        probe = probe.f_back
+    return None
+
+
+def _agent_display_name(agent: str) -> str | None:
+    try:
+        from agents_config import AGENTS
+        cfg = AGENTS.get(agent) or {}
+        return cfg.get("display_name") or cfg.get("name")
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _record(model: str, started: float, depth: int, message=None, error: BaseException | None = None) -> None:
+    """One AI_USAGE line for a call. The job is the function `depth` levels above the wrapper that made the call."""
+    try:
+        # frames: this function, the wrapper (_complete / _stream), then `depth` levels above it
+        frame = sys._getframe(depth + 1)
+        feature = frame.f_code.co_name if frame else "unknown"
+        agent = _find_agent(frame) or "background"
+        record_usage(app="chatbot", project=agent, project_name=_agent_display_name(agent), feature=feature, model=model,
+                     message=message, ms=(time.monotonic() - started) * 1000, ok=error is None and message is not None,
+                     error=type(error).__name__ if error else None, write_ttl=_ANTHROPIC_CACHE.get("ttl", "5m"))
+    except Exception:  # noqa: BLE001 - recording must never break an answer
+        pass
+
+
+def _openai_kwargs(model: str, messages: list[dict], max_completion_tokens: int, temperature: float) -> dict:
+    """The chat-completions request for `model`. Reasoning models (GPT-5, o-series) take no temperature, count
+    their thinking inside max_completion_tokens, and get the lightest thinking setting so short jobs still answer."""
+    kwargs = {"model": model, "messages": messages, "max_completion_tokens": max_completion_tokens}
+    effort = ai_routing.openai_effort(model)
+    if effort:
+        kwargs["reasoning_effort"] = effort
+        kwargs["max_completion_tokens"] = max_completion_tokens + 4000
+    else:
+        kwargs["temperature"] = temperature
+    return kwargs
+
+
 async def _complete(*, model: str, messages: list[dict], max_completion_tokens: int, temperature: float = 0,
                     response_format: dict | None = None) -> str:
-    """One reply as text, from whichever provider is switched on."""
-    if llm_provider() == "anthropic":
+    """One reply as text. The model decides the provider: claude-* on Anthropic, everything else on OpenAI."""
+    started = time.monotonic()
+    if ai_routing.provider_of(model) == "anthropic":
         kwargs, beta = _claude_request(model, messages, max_completion_tokens, bool(response_format))
         api = _claude().beta.messages if beta else _claude().messages
-        return _claude_text(await api.create(**kwargs))
-    kwargs = {"model": model, "messages": messages, "temperature": temperature, "max_completion_tokens": max_completion_tokens}
+        try:
+            message = await api.create(**kwargs)
+        except Exception as e:
+            _record(model, started, 1, error=e)
+            raise
+        _record(model, started, 1, message=message)
+        return _claude_text(message)
+    kwargs = _openai_kwargs(model, messages, max_completion_tokens, temperature)
     if response_format:
         kwargs["response_format"] = response_format
-    response = await _client.chat.completions.create(**kwargs)
+    try:
+        response = await _client.chat.completions.create(**kwargs)
+    except Exception as e:
+        _record(model, started, 1, error=e)
+        raise
+    _record(model, started, 1, message=response)
     return (response.choices[0].message.content if response.choices else "") or ""
 
 
 async def _stream(*, model: str, messages: list[dict], max_completion_tokens: int, temperature: float = 0):
-    """The reply as it is written, piece by piece, from whichever provider is switched on."""
-    if llm_provider() == "anthropic":
+    """The reply as it is written, piece by piece. The model decides the provider, as in _complete."""
+    started = time.monotonic()
+    if ai_routing.provider_of(model) == "anthropic":
         kwargs, beta = _claude_request(model, messages, max_completion_tokens, False)
         api = _claude().beta.messages if beta else _claude().messages
-        async with api.stream(**kwargs) as stream:
-            async for text in stream.text_stream:
-                yield text
-            _claude_text(await stream.get_final_message())      # raises when nothing usable came back
+        try:
+            async with api.stream(**kwargs) as stream:
+                async for text in stream.text_stream:
+                    yield text
+                message = await stream.get_final_message()
+        except Exception as e:
+            _record(model, started, 1, error=e)
+            raise
+        _record(model, started, 1, message=message)
+        _claude_text(message)      # raises when nothing usable came back
         return
-    stream = await _client.chat.completions.create(
-        model=model, messages=messages, temperature=temperature, max_completion_tokens=max_completion_tokens, stream=True)
-    async for chunk in stream:
-        delta = chunk.choices[0].delta.content if chunk.choices else None
-        if delta:
-            yield delta
+    usage, final_model = None, model
+    try:
+        stream = await _client.chat.completions.create(
+            **_openai_kwargs(model, messages, max_completion_tokens, temperature), stream=True,
+            stream_options={"include_usage": True})
+        async for chunk in stream:
+            if getattr(chunk, "usage", None):
+                usage, final_model = chunk.usage, getattr(chunk, "model", None) or model
+            delta = chunk.choices[0].delta.content if chunk.choices else None
+            if delta:
+                yield delta
+    except Exception as e:
+        _record(model, started, 1, error=e)
+        raise
+    from types import SimpleNamespace
+    _record(model, started, 1, message=SimpleNamespace(usage=usage, model=final_model, stop_reason=None, choices=None))
 
 
 def _parse_model_list(value: str) -> list[str]:
     return [m.strip() for m in (value or "").split(",") if m.strip()]
 
 
+def _routed_first(role: str, defaults: list[str]) -> list[str]:
+    """The console's model for this agent first, then the usual list for that provider as fallbacks."""
+    routed = _routing()
+    if not routed:
+        return defaults
+    first = routed[role]
+    provider = routed["provider"]
+    fallbacks = _env_models(role, provider)
+    return [first] + [m for m in fallbacks if m != first]
+
+
+def _env_models(role: str, provider: str) -> list[str]:
+    """The models set in .env (or the built-in ones) for a role: "main" answers, "small" quick jobs, "verify"."""
+    if provider == "anthropic":
+        env, default = {"main": ("ANTHROPIC_CHAT_MODELS", ["claude-opus-5-5", "claude-sonnet-5-5"]),
+                        "small": ("ANTHROPIC_UTILITY_MODELS", ["claude-haiku-5-5", "claude-sonnet-5-5"]),
+                        "verify": ("ANTHROPIC_VERIFIER_MODELS", ["claude-opus-5-5", "claude-sonnet-5-5"])}[role]
+    else:
+        # These model IDs are supported by the configured OpenAI API. The previous GPT-5.6 identifiers were not
+        # valid API model IDs and caused a 400 on every request before silently falling back.
+        env, default = {"main": ("OPENAI_CHAT_MODELS", ["gpt-4o", "gpt-4o-mini"]),
+                        "small": ("OPENAI_UTILITY_MODELS", ["gpt-4o-mini", "gpt-4o"]),
+                        "verify": ("OPENAI_VERIFIER_MODELS", ["gpt-4o", "gpt-4o-mini"])}[role]
+    return _parse_model_list(os.getenv(env, "")) or default
+
+
 def get_answer_models() -> list[str]:
-    """Ordered, deployable answer models (override with OPENAI_CHAT_MODELS)."""
-    if llm_provider() == "anthropic":
-        return _parse_model_list(os.getenv("ANTHROPIC_CHAT_MODELS", "")) or ["claude-opus-5-5", "claude-sonnet-5-5"]
-    env_models = os.getenv("OPENAI_CHAT_MODELS", "").strip()
-    if env_models:
-        return _parse_model_list(env_models)
-    # These model IDs are supported by the configured OpenAI API. The previous
-    # GPT-5.6 identifiers were not valid API model IDs and caused a 400 on every
-    # request before silently falling back.
-    return ["gpt-4o", "gpt-4o-mini"]
+    """Ordered, deployable answer models: the console's choice for this agent, else .env, else built-in."""
+    routed = _routing()
+    return _routed_first("main", []) if routed else _env_models("main", _env_provider())
 
 
 def get_utility_models() -> list[str]:
     """Smaller models for routing, clarification, and answer verification."""
-    if llm_provider() == "anthropic":
-        return _parse_model_list(os.getenv("ANTHROPIC_UTILITY_MODELS", "")) or ["claude-haiku-5-5", "claude-sonnet-5-5"]
-    env_models = os.getenv("OPENAI_UTILITY_MODELS", "").strip()
-    if env_models:
-        return _parse_model_list(env_models)
-    return ["gpt-4o-mini", "gpt-4o"]
+    routed = _routing()
+    return _routed_first("small", []) if routed else _env_models("small", _env_provider())
 
 
 def get_verifier_models() -> list[str]:
-    if llm_provider() == "anthropic":
-        return _parse_model_list(os.getenv("ANTHROPIC_VERIFIER_MODELS", "")) or ["claude-opus-5-5", "claude-sonnet-5-5"]
-    env_models = os.getenv("OPENAI_VERIFIER_MODELS", "").strip()
-    if env_models:
-        return _parse_model_list(env_models)
-    return ["gpt-4o", "gpt-4o-mini"]
+    routed = _routing()
+    if routed:
+        first = routed["main"]
+        return [first] + [m for m in _env_models("verify", routed["provider"]) if m != first]
+    return _env_models("verify", _env_provider())
 
 
 # Backward-compatible name for any external imports.

@@ -38,6 +38,8 @@ services:
       - model_cache:/root/.cache
       - ./vectors/logs:/app/logs
       - ./vectors/traces:/app/traces
+      # Operations Console AI routing (Compass ops/ai-usage): provider and model per agent, read on every request
+      - /opt/compass/ops/ai-control/state:/run/ai-control:ro
     depends_on:
       - qdrant
       - redis

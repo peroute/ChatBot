@@ -39,7 +39,9 @@ from llm import (
     generate_clarification,
     get_answer_models,
     llm_provider,
+    llm_routing_active,
     resolve_intent,
+    set_agent,
     stream_answer,
 )
 from logger import log_answer_audit, log_interaction, log_error
@@ -404,7 +406,11 @@ KB_ENABLE_IMAGES = os.getenv("KB_ENABLE_IMAGES", "false").strip().lower() in {"1
 # replace the RAG path — flip off to go back to it.
 FULL_KB_CONTEXT_MODE = os.getenv("FULL_KB_CONTEXT_MODE", "false").strip().lower() in {"1", "true", "yes", "y"}
 # With Claude switched on (AI_PROVIDER=anthropic) the answer model is Claude's; FULL_KB_CONTEXT_MODEL names the OpenAI one.
-FULL_KB_CONTEXT_MODEL = get_answer_models()[0] if llm_provider() == "anthropic" else os.getenv("FULL_KB_CONTEXT_MODEL", "gpt-4.1")
+# The Operations Console can pick another provider and model per agent (ai_routing); this follows it on every request.
+def full_kb_context_model() -> str:
+    if llm_provider() == "anthropic" or llm_routing_active():
+        return get_answer_models()[0]
+    return os.getenv("FULL_KB_CONTEXT_MODEL", "gpt-4.1")
 # Fraction of full-context answers re-checked by the verifier in the background,
 # for logging only (logs/audit/answer_audit.jsonl). Each audit re-sends the whole
 # KB to the verifier, so keep this low; 0 disables it.
@@ -516,7 +522,7 @@ async def _emit_full_kb_trace(
             retrieval_result=retrieval_result,
             response_text=answer,
             eval_result={},
-            model_used=FULL_KB_CONTEXT_MODEL,
+            model_used=full_kb_context_model(),
             llm_latency_ms=llm_latency_ms,
             total_latency_ms=total_latency_ms,
             fallback_triggered=False,
@@ -1638,6 +1644,7 @@ async def chat(agent_name: str, req: ChatRequest, request: Request):
     the message is a genuine personal crisis. The response stream is held only
     until that check resolves (normally long before the first token), and is
     replaced by the crisis message if it flags one."""
+    set_agent(agent_name)      # usage records and the console's per-agent model choice follow this agent
     if len(req.message) > MAX_MESSAGE_CHARS:
         raise HTTPException(status_code=400, detail=f"That message is too long. Please keep it under {MAX_MESSAGE_CHARS} characters.")
     if int(request.headers.get("content-length") or 0) > MAX_BODY_BYTES:
@@ -1804,7 +1811,7 @@ async def _chat_impl(agent_name: str, req: ChatRequest, request: Request, log_id
                 full_chunks,
                 guardrails=guardrails,
                 history=history_dicts,
-                models=[FULL_KB_CONTEXT_MODEL],
+                models=[full_kb_context_model()],
                 verify=False,
                 evidence_in_system=True,
             ):
@@ -1856,7 +1863,7 @@ async def _chat_impl(agent_name: str, req: ChatRequest, request: Request, log_id
                 },
                 response_result={
                     "text": full,
-                    "model_used": FULL_KB_CONTEXT_MODEL,
+                    "model_used": full_kb_context_model(),
                     "prompt_tokens": 0,
                     "completion_tokens": 0,
                     "tokens_used": 0,
@@ -2134,7 +2141,7 @@ async def _chat_impl(agent_name: str, req: ChatRequest, request: Request, log_id
     answer_chunks = results
     if article_context:
         answer_chunks = _expand_to_articles(agent_name, results)
-        answer_kwargs = {"models": [FULL_KB_CONTEXT_MODEL], "verify": False, "evidence_in_system": True}
+        answer_kwargs = {"models": [full_kb_context_model()], "verify": False, "evidence_in_system": True}
 
     async def streamer():
         full = ""

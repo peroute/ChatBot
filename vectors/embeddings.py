@@ -7,6 +7,8 @@ from fastembed import SparseTextEmbedding
 from dotenv import load_dotenv
 from openai import OpenAI
 
+from ai_usage import record as record_usage
+
 load_dotenv()
 
 EMBEDDING_MODEL = os.getenv("OPENAI_EMBEDDING_MODEL", "text-embedding-3-large").strip()
@@ -48,7 +50,9 @@ def _embed_batch_openai(texts: list[str]) -> list[list[float]]:
     # Simple retry for transient rate limiting
     for attempt in range(6):
         try:
+            started = time.monotonic()
             resp = _client.embeddings.create(**kwargs)
+            _record_embedding(resp, started)
             out.extend([d.embedding for d in resp.data])
             return out
         except Exception as e:
@@ -57,6 +61,25 @@ def _embed_batch_openai(texts: list[str]) -> list[list[float]]:
                 time.sleep(0.5 * (2 ** attempt))
                 continue
             raise
+
+
+def _record_embedding(resp, started: float) -> None:
+    """One AI_USAGE line for the Operations Console: search (a chat question) or indexing (ingestion)."""
+    try:
+        import sys
+        from llm import _agent_display_name, _find_agent
+        agent = _find_agent(sys._getframe(1)) or "background"
+        names = []
+        probe = sys._getframe(1)
+        while probe is not None and len(names) < 12:
+            names.append(probe.f_code.co_name)
+            probe = probe.f_back
+        feature = "index" if any("ingest" in n for n in names) else "search"
+        record_usage(app="chatbot", project=agent, project_name=_agent_display_name(agent), feature=feature,
+                     model=getattr(resp, "model", None) or EMBEDDING_MODEL, usage=getattr(resp, "usage", None),
+                     ms=(time.monotonic() - started) * 1000, provider="openai", kind="embedding")
+    except Exception:  # noqa: BLE001 - recording must never break a search
+        pass
 
 
 def embed(text: str) -> list[float]:
