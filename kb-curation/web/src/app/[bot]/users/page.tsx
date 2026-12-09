@@ -4,7 +4,7 @@ import { useState } from "react";
 import { api, useApi } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { useUrlState } from "@/lib/url-state";
-import { Badge, Button, Card, Drawer, ErrorNote, inputCls, Label, Loading, Page, PageHeader, Switch, useToast } from "@/components/ui";
+import { Avatar, Badge, Button, Card, Drawer, ErrorNote, inputCls, Label, Loading, Page, PageHeader, Switch, useToast } from "@/components/ui";
 
 type User = { id: number; name: string; is_admin: boolean; kb_ids: number[]; cat_ids: number[]; personal_kb: boolean; pk_can_create: boolean; created_at: string };
 type Bot = { id: number; key: string; name: string };
@@ -104,11 +104,6 @@ function KbBoxes({ bots, value, onChange }: { bots: Bot[]; value: number[]; onCh
 const curates = (u: User) => !u.is_admin && (u.kb_ids.length > 0 || u.cat_ids.length > 0);
 const pkOnly = (u: User) => !u.is_admin && u.personal_kb && !curates(u);
 const FILTERS: Record<Filter, (u: User) => boolean> = { all: () => true, admins: (u) => u.is_admin, curation: curates, pk: pkOnly };
-const AVATAR = ["bg-violet-600", "bg-cyan-600", "bg-amber-600", "bg-green-600", "bg-slate-500"];
-
-function Avatar({ id, name, className }: { id: number; name: string; className?: string }) {
-  return <span className={cn("grid size-8 shrink-0 place-items-center rounded-full text-xs font-semibold text-white", AVATAR[id % AVATAR.length], className)} aria-hidden>{name.charAt(0).toUpperCase()}</span>;
-}
 
 export default function UsersPage() {
   const toast = useToast();

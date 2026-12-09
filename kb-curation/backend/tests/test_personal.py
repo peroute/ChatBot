@@ -75,6 +75,7 @@ def test_projects_and_access(env, monkeypatch, tmp_path) -> None:
         mine = c.get("/api/personal/projects").json()
         assert mine["can_create"] is True
         assert [(x["name"], x["role"], x["can_upload"], x["can_see_chats"]) for x in mine["projects"]] == [("Robot", "member", True, False)]
+        assert mine["projects"][0]["people"] == [{"id": pat.id, "name": "Pat"}, {"id": lee.id, "name": "Lee"}]   # owner first, for the card's faces
         assert [m["name"] for m in c.get(f"/api/personal/projects/{pid}").json()["team"]] == ["Lee"]
         assert c.patch(f"/api/personal/projects/{pid}", json={"name": "Mine"}).status_code == 403
         assert c.delete(f"/api/personal/projects/{pid}").status_code == 403
@@ -89,6 +90,7 @@ def test_projects_and_access(env, monkeypatch, tmp_path) -> None:
         seen = c.get(f"/api/personal/projects/{pid}").json()
         assert seen["role"] == "visitor" and seen["team"] == [] and not seen["can_upload"]
         assert [x["name"] for x in c.get("/api/personal/public").json()] == ["Robot"]
+        assert "people" not in c.get("/api/personal/public").json()[0]   # a visitor doesn't see the team
         assert c.get("/api/personal/projects").json()["projects"] == []      # a visitor is not in it
 
         who["u"] = pat

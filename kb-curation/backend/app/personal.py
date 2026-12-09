@@ -415,7 +415,12 @@ def team(db: Session, pid: int) -> list[dict]:
 def projects(user: User = Depends(pk_user), db: Session = Depends(get_db)):
     mine = db.scalars(select(PkProject).where(or_(PkProject.owner_id == user.id, PkProject.id.in_(
         select(PkMember.project_id).where(PkMember.user_id == user.id)))).order_by(PkProject.updated_at.desc(), PkProject.id.desc()))
-    return {"projects": [project_dict(db, p, access(db, user, p.id)) for p in mine], "can_create": can_create(user)}
+    out = []
+    for p in mine:
+        d = project_dict(db, p, access(db, user, p.id))
+        d["people"] = [d["owner"], *({"id": m["user_id"], "name": m["name"]} for m in team(db, p.id))]   # for the card's faces; never on /public
+        out.append(d)
+    return {"projects": out, "can_create": can_create(user)}
 
 
 @router.post("/projects")
