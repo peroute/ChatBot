@@ -14,6 +14,7 @@ import re
 import shutil
 import subprocess
 import threading
+import time
 import zipfile
 from collections import Counter
 from pathlib import Path
@@ -151,9 +152,11 @@ def embed(texts: list[str]) -> list[np.ndarray] | None:
     out: list[np.ndarray] = []
     try:
         for i in range(0, len(texts), 64):
+            started = time.monotonic()
             r = httpx.post("https://api.openai.com/v1/embeddings", timeout=120, headers={"Authorization": f"Bearer {OPENAI_API_KEY}"},
                            json={"model": PERSONAL_EMBED_MODEL, "input": [t[:8000] for t in texts[i:i + 64]]})
             r.raise_for_status()
+            ai.record_embedding(PERSONAL_EMBED_MODEL, r.json().get("usage"), started)
             out += [np.asarray(d["embedding"], dtype=np.float32) for d in sorted(r.json()["data"], key=lambda d: d["index"])]
     except (httpx.HTTPError, KeyError, ValueError):
         return None

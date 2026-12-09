@@ -38,6 +38,8 @@ services:
       KB_DATA_DIR: /data
     volumes:
       - kb_data:/data
+      # Operations Console AI routing (Compass ops/ai-usage): provider and model per part, read on every request
+      - /opt/compass/ops/ai-control/state:/run/ai-control:ro
     ports:
       - "127.0.0.1:${KB_API_PORT:-8030}:8000"
     depends_on:

@@ -98,9 +98,11 @@ def embed(texts: list[str]) -> np.ndarray:
     def one(batch: list[str]) -> list[list[float]]:
         for attempt in range(4):
             try:
+                started = time.monotonic()
                 r = httpx.post("https://api.openai.com/v1/embeddings", timeout=60, headers={"Authorization": f"Bearer {OPENAI_API_KEY}"},
                                json={"model": EMBED_MODEL, "input": batch})
                 r.raise_for_status()
+                ai.record_embedding(EMBED_MODEL, r.json().get("usage"), started)
                 return [d["embedding"] for d in sorted(r.json()["data"], key=lambda d: d["index"])]
             except Exception:                                 # noqa: BLE001
                 if attempt == 3:

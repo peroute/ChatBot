@@ -12,8 +12,13 @@ from __future__ import annotations
 
 import json
 import re
+import sys
+import time
 
 import httpx
+
+from . import ai_routing
+from .ai_usage import record as record_usage
 
 from .config import (AI_PROVIDER, ANTHROPIC_API_KEY, ANTHROPIC_EFFORT, ANTHROPIC_MODEL, ANTHROPIC_SMALL_MODEL, CATEGORIZE_MODEL, OPENAI_API_KEY,
                      PERSONAL_MODEL, SN_MODEL)
@@ -27,8 +32,36 @@ class AIError(Exception):
         self.retry = retry
 
 
-def provider() -> str:
-    """The provider in use: the one asked for if its key is there, otherwise whichever key is there, otherwise ""."""
+# Which part of KB Curation asked (the calling module): usage records name it, and the Operations Console can
+# give each part its own provider and models (ai_routing, app "kb-curation", projects keyed by these names).
+AREAS = {"categorize": "Categorize sections", "personal": "Personal KB", "scope": "Scope check", "sn_ai": "ServiceNow",
+         "sn_api": "ServiceNow", "verify": "Verify articles", "pipeline": "Article pipeline", "docgen": "Documents",
+         "review": "Review", "main": "API"}
+
+
+def _caller() -> tuple[str, str]:
+    """(area, function) of the first caller outside this module."""
+    f = sys._getframe(1)
+    while f is not None and f.f_globals.get("__name__") == __name__:
+        f = f.f_back
+    if f is None:
+        return "unknown", "unknown"
+    # a private helper (sn_ai._chat) is named after the function in the same module that called it
+    while f.f_code.co_name.startswith("_") and f.f_back is not None and f.f_back.f_globals.get("__name__") == f.f_globals.get("__name__"):
+        f = f.f_back
+    return (f.f_globals.get("__name__") or "unknown").rsplit(".", 1)[-1], f.f_code.co_name
+
+
+def _routed(area: str | None) -> dict | None:
+    return ai_routing.choice("kb-curation", area, keys={"anthropic": bool(ANTHROPIC_API_KEY), "openai": bool(OPENAI_API_KEY)})
+
+
+def provider(area: str | None = None) -> str:
+    """The provider in use: the console's choice for this part if it made one, else the one asked for in .env if
+    its key is there, otherwise whichever key is there, otherwise ""."""
+    routed = _routed(area if area is not None else _caller()[0])
+    if routed:
+        return routed["provider"]
     want = AI_PROVIDER if AI_PROVIDER in ("anthropic", "openai") else "openai"
     keys = {"anthropic": ANTHROPIC_API_KEY, "openai": OPENAI_API_KEY}
     if keys[want]:
@@ -41,9 +74,13 @@ def enabled() -> bool:
     return bool(provider())
 
 
-def model(kind: str = "main") -> str:
-    """The model that does this kind of job with the provider in use."""
-    if provider() == "anthropic":
+def model(kind: str = "main", area: str | None = None) -> str:
+    """The model that does this kind of job with the provider in use (the console's choice first)."""
+    area = area if area is not None else _caller()[0]
+    routed = _routed(area)
+    if routed:
+        return routed["small"] if kind == "small" else routed["main"]
+    if provider(area) == "anthropic":
         return ANTHROPIC_SMALL_MODEL if kind == "small" else ANTHROPIC_MODEL
     return {"small": CATEGORIZE_MODEL, "personal": PERSONAL_MODEL}.get(kind, SN_MODEL)
 
@@ -64,7 +101,25 @@ def _anthropic_client():
     return _claude
 
 
-def _ask_claude(name: str, system: str, messages: list[dict], max_tokens: int, timeout: int, want_json: bool) -> str:
+def _record(name: str, started: float, where: tuple[str, str], result=None, usage=None, error: BaseException | None = None) -> None:
+    area, fn = where
+    record_usage(app="kb-curation", project=area, project_name=AREAS.get(area), feature=fn, model=name, message=result,
+                 usage=usage, ms=(time.monotonic() - started) * 1000, ok=error is None,
+                 error=type(error).__name__ if error else None)
+
+
+def record_embedding(model_name: str, usage, started: float) -> None:
+    """One usage line for an embeddings request (always OpenAI), named after the part that asked."""
+    try:
+        area, fn = _caller()
+        record_usage(app="kb-curation", project=area, project_name=AREAS.get(area), feature=fn, model=model_name,
+                     usage=usage, ms=(time.monotonic() - started) * 1000, provider="openai", kind="embedding")
+    except Exception:  # noqa: BLE001 - recording must never break indexing
+        pass
+
+
+def _ask_claude(name: str, system: str, messages: list[dict], max_tokens: int, timeout: int, want_json: bool,
+                where: tuple[str, str] = ("unknown", "unknown")) -> str:
     import anthropic
 
     if want_json:
@@ -77,12 +132,18 @@ def _ask_claude(name: str, system: str, messages: list[dict], max_tokens: int, t
         kw["max_tokens"] = max_tokens
     else:
         kw["output_config"] = {"effort": ANTHROPIC_EFFORT}
+    started = time.monotonic()
     try:
-        if name.startswith(("claude-opus-5-5", "claude-sonnet-5-5", "claude-fable-5")):
-            # if a safety check declines the request, Anthropic re-runs it on a fallback model inside the same call
-            r = _anthropic_client().beta.messages.create(**kw, betas=["server-side-fallback-2026-07-01"], fallbacks="default")
-        else:
-            r = _anthropic_client().messages.create(**kw)
+        try:
+            if name.startswith(("claude-opus-5-5", "claude-sonnet-5-5", "claude-fable-5")):
+                # if a safety check declines the request, Anthropic re-runs it on a fallback model inside the same call
+                r = _anthropic_client().beta.messages.create(**kw, betas=["server-side-fallback-2026-07-01"], fallbacks="default")
+            else:
+                r = _anthropic_client().messages.create(**kw)
+        except Exception as e:
+            _record(name, started, where, error=e)
+            raise
+        _record(name, started, where, result=r)
     except anthropic.RateLimitError as e:
         raise AIError("Claude is busy (rate limit).", retry=True) from e
     except anthropic.APIStatusError as e:
@@ -97,12 +158,28 @@ def _ask_claude(name: str, system: str, messages: list[dict], max_tokens: int, t
     return text
 
 
-def _ask_openai(name: str, system: str, messages: list[dict], max_tokens: int, timeout: int, want_json: bool, temperature: float) -> str:
-    body: dict = {"model": name, "temperature": temperature, "messages": [{"role": "system", "content": system}, *messages]}
+def _ask_openai(name: str, system: str, messages: list[dict], max_tokens: int, timeout: int, want_json: bool, temperature: float,
+                where: tuple[str, str] = ("unknown", "unknown")) -> str:
+    body: dict = {"model": name, "messages": [{"role": "system", "content": system}, *messages]}
+    effort = ai_routing.openai_effort(name)
+    if effort:           # GPT-5 and o-series: no temperature; the lightest thinking that still answers
+        body["reasoning_effort"] = effort
+    else:
+        body["temperature"] = temperature
     if want_json:
         body["response_format"] = {"type": "json_object"}
+    started = time.monotonic()
     try:
-        r = httpx.post("https://api.openai.com/v1/chat/completions", timeout=timeout, headers={"Authorization": f"Bearer {OPENAI_API_KEY}"}, json=body)
+        try:
+            r = httpx.post("https://api.openai.com/v1/chat/completions", timeout=timeout, headers={"Authorization": f"Bearer {OPENAI_API_KEY}"}, json=body)
+        except Exception as e:
+            _record(name, started, where, error=e)
+            raise
+        try:
+            _record(name, started, where, usage=r.json().get("usage") if r.status_code == 200 else None,
+                    error=None if r.status_code == 200 else RuntimeError(f"HTTP {r.status_code}"))
+        except ValueError:
+            pass
         if r.status_code in (429, 500, 502, 503, 504):
             raise AIError(f"OpenAI answered {r.status_code}.", retry=True)
         r.raise_for_status()
@@ -118,15 +195,17 @@ def _ask_openai(name: str, system: str, messages: list[dict], max_tokens: int, t
 def ask(system: str, messages: list[dict], kind: str = "main", max_tokens: int = 8000, timeout: int = 180, want_json: bool = False,
         temperature: float = 0) -> str:
     """The AI's reply as text. `messages` are {"role": "user"|"assistant", "content": str}, oldest first, ending with the user's."""
-    who = provider()
+    where = _caller()
+    who = provider(where[0])
     if not who:
         raise AIError(off_message())
     msgs = [{"role": m["role"], "content": m["content"]} for m in messages if m.get("role") in ("user", "assistant") and (m.get("content") or "").strip()]
     while msgs and msgs[0]["role"] != "user":              # Claude wants the conversation to open with the user
         msgs.pop(0)
-    if who == "anthropic":
-        return _ask_claude(model(kind), system, msgs, max_tokens, timeout, want_json)
-    return _ask_openai(model(kind), system, msgs, max_tokens, timeout, want_json, temperature)
+    name = model(kind, where[0])
+    if ai_routing.provider_of(name) == "anthropic":
+        return _ask_claude(name, system, msgs, max_tokens, timeout, want_json, where)
+    return _ask_openai(name, system, msgs, max_tokens, timeout, want_json, temperature, where)
 
 
 def parse_json(text: str) -> dict:
