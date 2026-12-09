@@ -12,7 +12,7 @@ from datetime import timedelta
 from fastapi import APIRouter, Cookie, Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.orm import Session
 
 from . import ai, categorize, cb_api, chatbot_kb, docgen, gdocs, pipeline, publish, review, scope, servicenow, sn_api, personal
@@ -22,7 +22,7 @@ from .db import Base, SessionLocal, engine, get_db
 from .diffing import line_diff
 from .pipeline import record
 from .models import (Activity, Category, Chatbot, Comment, CrawlRun, Entry, EntryEvent, KbVersion, LoginSession, Page, PageEvent,
-                     PkProject, ScopeTopic, SnArticle, SnCategory, Source, User, now)
+                     PkProject, PkSource, ScopeTopic, SnArticle, SnCategory, Source, User, now)
 from .users import (MIN_PASSWORD, actor, add_user_columns, allowed_cats, article_in, current_user, find_user,
                     hash_password, owned, require_admin, token_hash, verify_password)
 
@@ -1137,6 +1137,9 @@ def delete_user(uid: int, me: User = Depends(require_admin), db: Session = Depen
         raise HTTPException(400, "You can't delete yourself.")
     db.execute(delete(LoginSession).where(LoginSession.user_id == u.id))  # signed out everywhere
     owned = list(db.scalars(select(PkProject.id).where(PkProject.owner_id == u.id)))
+    # files they added to other people's projects stay with the team: each project's owner holds them from now on
+    db.execute(update(PkSource).where(PkSource.user_id == u.id, PkSource.project_id.not_in(owned))
+               .values(user_id=select(PkProject.owner_id).where(PkProject.id == PkSource.project_id).scalar_subquery()))
     db.delete(u)
     db.commit()
     personal.forget_projects(owned)                           # the projects they own go with them (cascade); so do their files

@@ -388,8 +388,9 @@ class ProjectPatch(BaseModel):
     is_public: bool | None = None
 
 
-def check_members(db: Session, owner_id: int, members: list[MemberIn]) -> None:
-    """400 naming the problem, before anything is written: someone twice, the owner, an unknown id, Personal KB off."""
+def check_members(db: Session, owner_id: int, members: list[MemberIn], already: set[int] = frozenset()) -> None:
+    """400 naming the problem, before anything is written: someone twice, the owner, an unknown id, Personal KB off.
+    People `already` in the project are not checked for Personal KB: an admin turning it off must not lock the team."""
     ids = [m.user_id for m in members]
     if len(set(ids)) != len(ids):
         raise HTTPException(400, "The same person is in the list twice.")
@@ -400,7 +401,7 @@ def check_members(db: Session, owner_id: int, members: list[MemberIn]) -> None:
         u = found.get(i)
         if u is None:
             raise HTTPException(400, "One of the people picked does not have an account.")
-        if not (u.is_admin or u.personal_kb):
+        if i not in already and not (u.is_admin or u.personal_kb):
             raise HTTPException(400, f"{u.name} does not have Personal KB turned on.")
 
 
@@ -476,8 +477,8 @@ def delete_project(pid: int, user: User = Depends(pk_user), db: Session = Depend
 def set_members(pid: int, b: list[MemberIn], user: User = Depends(pk_user), db: Session = Depends(get_db)):
     """Replace the team. People who stay keep their added date; their switches are updated."""
     owner_only(access(db, user, pid))
-    check_members(db, user.id, b)
     have = {m.user_id: m for m in db.scalars(select(PkMember).where(PkMember.project_id == pid))}
+    check_members(db, user.id, b, already=set(have))
     keep = {m.user_id for m in b}
     for uid, m in have.items():
         if uid not in keep:

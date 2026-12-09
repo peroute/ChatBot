@@ -247,3 +247,63 @@ def test_project_sources_and_chats(env, monkeypatch, tmp_path) -> None:
         assert not (tmp_path / "personal" / "projects" / str(pid)).exists()
     finally:
         app.dependency_overrides.clear()
+
+
+def _client(env, monkeypatch, tmp_path, users):
+    """The app on the test session, signed in as who["u"], with uploads kept under tmp_path and not indexed."""
+    from fastapi.testclient import TestClient
+
+    from app import personal as pk
+    from app.db import get_db
+    from app.main import app
+    from app.users import current_user
+
+    s = env[0]
+    s.add_all(users)
+    s.commit()
+    who = {"u": users[0]}
+    app.dependency_overrides[get_db] = lambda: s
+    app.dependency_overrides[current_user] = lambda: who["u"]
+    monkeypatch.setattr(pk, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(pk, "start", lambda sid: None)
+    return TestClient(app), who, s
+
+
+@needs_db
+def test_deleting_a_member_keeps_the_files_they_added(env, monkeypatch, tmp_path) -> None:
+    from app.main import app
+    from app.models import User
+
+    pat, lee, ada = User(name="Pat", password_hash="x"), User(name="Lee", password_hash="x"), User(name="Ada", password_hash="x", is_admin=True)
+    c, who, _ = _client(env, monkeypatch, tmp_path, [pat, lee, ada])
+    try:
+        pid = c.post("/api/personal/projects", json={"name": "Robot", "members": [{"user_id": lee.id, "can_upload": True}]}).json()["id"]
+        who["u"] = lee
+        sid = c.post(f"/api/personal/projects/{pid}/sources/upload", params={"filename": "spec.md"}, content=b"Arm spec").json()["id"]
+        who["u"] = ada
+        assert c.delete(f"/api/admin/users/{lee.id}").status_code == 200       # Lee leaves the team's account list
+        who["u"] = pat
+        rows = c.get(f"/api/personal/projects/{pid}/sources").json()["sources"]
+        assert [(r["id"], r["added_by"]) for r in rows] == [(sid, "Pat")]         # the team keeps the file; the owner holds it now
+        assert (tmp_path / "personal" / "projects" / str(pid) / f"{sid}.md").exists()
+    finally:
+        app.dependency_overrides.clear()
+
+
+@needs_db
+def test_owner_can_still_save_the_team_after_a_member_loses_personal_kb(env, monkeypatch, tmp_path) -> None:
+    from app.main import app
+    from app.models import User
+
+    pat, lee, sky, kim = (User(name=n, password_hash="x") for n in ("Pat", "Lee", "Sky", "Kim"))
+    c, who, s = _client(env, monkeypatch, tmp_path, [pat, lee, sky, kim])
+    try:
+        pid = c.post("/api/personal/projects", json={"name": "Robot", "members": [{"user_id": lee.id}, {"user_id": sky.id}]}).json()["id"]
+        lee.personal_kb = kim.personal_kb = False                               # an admin turns it off for Lee (and Kim)
+        s.commit()
+        r = c.put(f"/api/personal/projects/{pid}/members", json=[{"user_id": lee.id}, {"user_id": sky.id, "can_upload": True}])
+        assert r.status_code == 200, r.text                                     # changing Sky doesn't trip over Lee
+        assert [(m["name"], m["can_upload"]) for m in r.json()["team"]] == [("Lee", False), ("Sky", True)]
+        assert c.put(f"/api/personal/projects/{pid}/members", json=[{"user_id": lee.id}, {"user_id": kim.id}]).status_code == 400   # still no adding Kim
+    finally:
+        app.dependency_overrides.clear()
