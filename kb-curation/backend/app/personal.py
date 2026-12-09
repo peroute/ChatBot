@@ -172,7 +172,7 @@ def index(db: Session, s: PkSource) -> None:
     pieces = split(s.text)
     vecs = embed([f"{s.title}\n{p}" for p in pieces])
     for i, p in enumerate(pieces):
-        db.add(PkChunk(source_id=s.id, user_id=s.user_id, position=i, text=p, embedding=vecs[i].tobytes() if vecs else None))
+        db.add(PkChunk(source_id=s.id, project_id=s.project_id, user_id=s.user_id, position=i, text=p, embedding=vecs[i].tobytes() if vecs else None))
     s.chunks, s.embedded, s.status, s.error, s.updated_at = len(pieces), bool(vecs), "ready", None, now()
     db.commit()
 
@@ -242,7 +242,8 @@ def start_background() -> None:
 
 
 def forget_user(user_id: int) -> None:
-    """Remove a deleted person's uploaded files (their rows go with the user)."""
+    """Remove a deleted person's uploaded files (their rows go with the user). Replaced by forget_projects: files now
+    live under their project, not their person."""
     shutil.rmtree(DATA_DIR / "personal" / str(user_id), ignore_errors=True)
 
 
@@ -262,10 +263,11 @@ def words(text: str) -> list[str]:
     return [w for w in WORD.findall(text.lower()) if w not in STOP and len(w) > 1]
 
 
-def search(db: Session, user_id: int, question: str, source_ids: list[int] | None, k: int = TOP_K) -> list[dict]:
-    """The passages that best answer the question, from this person's chosen sources. Two rankings, one by keywords
+def search(db: Session, project_id: int, question: str, source_ids: list[int] | None, k: int = TOP_K) -> list[dict]:
+    """The passages that best answer the question, from the project's chosen sources. Two rankings, one by keywords
     (BM25) and one by meaning (cosine over embeddings), merged by reciprocal rank fusion."""
-    q = select(PkChunk, PkSource.title).join(PkSource, PkSource.id == PkChunk.source_id).where(PkChunk.user_id == user_id, PkSource.user_id == user_id)
+    q = (select(PkChunk, PkSource.title).join(PkSource, PkSource.id == PkChunk.source_id)
+         .where(PkChunk.project_id == project_id, PkSource.project_id == project_id))
     if source_ids:
         q = q.where(PkChunk.source_id.in_(source_ids))
     rows = db.execute(q).all()
@@ -496,48 +498,70 @@ def people(user: User = Depends(pk_user), db: Session = Depends(get_db)):
     return [{"id": u.id, "name": u.name} for u in rows]
 
 
-# ── API: sources, chats and questions ─────────────────────────────────────────
+# ── API: sources, chats and questions, inside one project ─────────────────────
+# Who may do what: any role lists, opens and asks; adding needs can_upload; changing a source needs the owner, or
+# can_upload and having added it; others' chats need can_see_chats (never a visitor's); a chat is deleted by its author.
 
-def source_dict(s: PkSource, full: bool = False, chars: int | None = None) -> dict:
+def source_dict(s: PkSource, me: User, by: str, full: bool = False, chars: int | None = None) -> dict:
     d = {"id": s.id, "kind": s.kind, "title": s.title, "filename": s.filename, "size": s.size, "status": s.status, "error": s.error,
-         "chars": len(s.text or "") if chars is None else chars, "chunks": s.chunks, "embedded": s.embedded, "created_at": s.created_at, "updated_at": s.updated_at}
+         "chars": len(s.text or "") if chars is None else chars, "chunks": s.chunks, "embedded": s.embedded, "created_at": s.created_at,
+         "updated_at": s.updated_at, "added_by": by, "mine": s.user_id == me.id}
     if full:
         d["text"] = (s.text or "")[:400_000]
         d["cut"] = len(s.text or "") > 400_000
     return d
 
 
-def mine(db: Session, user: User, sid: int) -> PkSource:
+def name_of(db: Session, uid: int) -> str:
+    return db.scalar(select(User.name).where(User.id == uid)) or ""
+
+
+def need_upload(a: Access) -> None:
+    if not a.can_upload:
+        raise HTTPException(403, "You can't add files to this project. Ask its owner.")
+
+
+def source_in(db: Session, a: Access, sid: int) -> PkSource:
     s = db.get(PkSource, sid)
-    if s is None or s.user_id != user.id:                     # someone else's source looks exactly like one that does not exist
+    if s is None or s.project_id != a.project.id:            # another project's source looks like one that does not exist
         raise HTTPException(404, "That source does not exist.")
     return s
 
 
-def my_chat(db: Session, user: User, cid: int) -> PkChat:
+def editable(db: Session, a: Access, user: User, sid: int) -> PkSource:
+    s = source_in(db, a, sid)
+    if not (a.role == "owner" or (a.can_upload and s.user_id == user.id)):
+        raise HTTPException(403, "You can only change files and notes you added.")
+    return s
+
+
+def chat_in(db: Session, a: Access, user: User, cid: int) -> PkChat:
+    """A chat this person may read: their own, or a teammate's with See team chats. A visitor's chat is theirs alone."""
     c = db.get(PkChat, cid)
-    if c is None or c.user_id != user.id:
+    if c is None or c.project_id != a.project.id or (c.user_id != user.id and (not a.can_see_chats or c.visitor)):
         raise HTTPException(404, "That chat does not exist.")
     return c
 
 
-@router.get("/sources")
-def sources(user: User = Depends(pk_user), db: Session = Depends(get_db)):
+@router.get("/projects/{pid}/sources")
+def sources(pid: int, user: User = Depends(pk_user), db: Session = Depends(get_db)):
+    access(db, user, pid)
     from sqlalchemy.orm import defer
-    rows = db.execute(select(PkSource, func.length(PkSource.text)).options(defer(PkSource.text))    # the list is polled: never pull the texts
-                      .where(PkSource.user_id == user.id).order_by(PkSource.updated_at.desc())).all()
-    return {"sources": [source_dict(s, chars=n or 0) for s, n in rows], "ai": ai.enabled(), "max_file_mb": PERSONAL_MAX_FILE_MB,
-            "types": sorted(TYPES), "bytes": sum(s.size for s, _ in rows)}
+    rows = db.execute(select(PkSource, func.length(PkSource.text), User.name).options(defer(PkSource.text))    # the list is polled: never pull the texts
+                      .join(User, User.id == PkSource.user_id).where(PkSource.project_id == pid).order_by(PkSource.updated_at.desc())).all()
+    return {"sources": [source_dict(s, user, by, chars=n or 0) for s, n, by in rows], "ai": ai.enabled(), "max_file_mb": PERSONAL_MAX_FILE_MB,
+            "types": sorted(TYPES), "bytes": sum(s.size for s, _, _ in rows)}
 
 
-@router.post("/sources/upload")
-async def upload(request: Request, filename: str, user: User = Depends(pk_user), db: Session = Depends(get_db)):
+@router.post("/projects/{pid}/sources/upload")
+async def upload(pid: int, request: Request, filename: str, user: User = Depends(pk_user), db: Session = Depends(get_db)):
+    need_upload(access(db, user, pid))
     name = Path(filename).name.strip()[:200] or "file"
     ext = Path(name).suffix.lower()
     if ext not in TYPES:
         raise HTTPException(400, f"{ext or 'This type of file'} is not supported. Use PDF, Word (.docx), PowerPoint (.pptx), Excel (.xlsx), HTML or a text file.")
-    if (db.scalar(select(func.count()).select_from(PkSource).where(PkSource.user_id == user.id)) or 0) >= MAX_SOURCES:
-        raise HTTPException(400, f"A Personal KB holds up to {MAX_SOURCES} sources. Delete one first.")
+    if (db.scalar(select(func.count()).select_from(PkSource).where(PkSource.project_id == pid)) or 0) >= MAX_SOURCES:
+        raise HTTPException(400, f"A project holds up to {MAX_SOURCES} sources. Delete one first.")
     limit, parts, got = PERSONAL_MAX_FILE_MB * 1024 * 1024, [], 0
     async for piece in request.stream():                      # stop reading at the limit instead of holding a huge body
         got += len(piece)
@@ -547,17 +571,17 @@ async def upload(request: Request, filename: str, user: User = Depends(pk_user),
     data = b"".join(parts)
     if not data:
         raise HTTPException(400, "The file is empty.")
-    s = PkSource(user_id=user.id, kind="file", title=Path(name).stem[:200] or name, filename=name, size=len(data),
+    s = PkSource(project_id=pid, user_id=user.id, kind="file", title=Path(name).stem[:200] or name, filename=name, size=len(data),
                  mime=request.headers.get("x-file-type", "")[:120], status="indexing")
     db.add(s)
     db.flush()
-    folder = DATA_DIR / "personal" / str(user.id)
+    folder = DATA_DIR / "personal" / "projects" / str(pid)
     folder.mkdir(parents=True, exist_ok=True)
-    s.stored = f"personal/{user.id}/{s.id}{ext}"
+    s.stored = f"personal/projects/{pid}/{s.id}{ext}"
     (DATA_DIR / s.stored).write_bytes(data)
     db.commit()
     start(s.id)
-    return source_dict(s)
+    return source_dict(s, user, user.name)
 
 
 class NoteIn(BaseModel):
@@ -565,21 +589,23 @@ class NoteIn(BaseModel):
     content: str = ""
 
 
-@router.post("/sources/note")
-def add_note(b: NoteIn, user: User = Depends(pk_user), db: Session = Depends(get_db)):
+@router.post("/projects/{pid}/sources/note")
+def add_note(pid: int, b: NoteIn, user: User = Depends(pk_user), db: Session = Depends(get_db)):
+    need_upload(access(db, user, pid))
     text = tidy(b.content)
-    s = PkSource(user_id=user.id, kind="note", title=b.title.strip()[:200] or "Untitled note", text=text, size=len(text.encode()),
-                 status="indexing" if text else "ready")
+    s = PkSource(project_id=pid, user_id=user.id, kind="note", title=b.title.strip()[:200] or "Untitled note", text=text,
+                 size=len(text.encode()), status="indexing" if text else "ready")
     db.add(s)
     db.commit()
     if text:
         start(s.id)
-    return source_dict(s, full=True)
+    return source_dict(s, user, user.name, full=True)
 
 
-@router.get("/sources/{sid}")
-def source(sid: int, user: User = Depends(pk_user), db: Session = Depends(get_db)):
-    return source_dict(mine(db, user, sid), full=True)
+@router.get("/projects/{pid}/sources/{sid}")
+def source(pid: int, sid: int, user: User = Depends(pk_user), db: Session = Depends(get_db)):
+    s = source_in(db, access(db, user, pid), sid)
+    return source_dict(s, user, name_of(db, s.user_id), full=True)
 
 
 class SourceIn(BaseModel):
@@ -587,9 +613,9 @@ class SourceIn(BaseModel):
     content: str | None = None
 
 
-@router.put("/sources/{sid}")
-def save_source(sid: int, b: SourceIn, user: User = Depends(pk_user), db: Session = Depends(get_db)):
-    s = mine(db, user, sid)
+@router.put("/projects/{pid}/sources/{sid}")
+def save_source(pid: int, sid: int, b: SourceIn, user: User = Depends(pk_user), db: Session = Depends(get_db)):
+    s = editable(db, access(db, user, pid), user, sid)
     again = False
     if b.title is not None and b.title.strip() and b.title.strip() != s.title:
         s.title, again = b.title.strip()[:200], bool(s.text)
@@ -609,21 +635,21 @@ def save_source(sid: int, b: SourceIn, user: User = Depends(pk_user), db: Sessio
     db.commit()
     if again and s.text:
         start(s.id)
-    return source_dict(s, full=True)
+    return source_dict(s, user, name_of(db, s.user_id), full=True)
 
 
-@router.post("/sources/{sid}/reindex")
-def reindex(sid: int, user: User = Depends(pk_user), db: Session = Depends(get_db)):
-    s = mine(db, user, sid)
+@router.post("/projects/{pid}/sources/{sid}/reindex")
+def reindex(pid: int, sid: int, user: User = Depends(pk_user), db: Session = Depends(get_db)):
+    s = editable(db, access(db, user, pid), user, sid)
     s.status, s.error = "indexing", None
     db.commit()
     start(s.id)
-    return source_dict(s)
+    return source_dict(s, user, name_of(db, s.user_id))
 
 
-@router.delete("/sources/{sid}")
-def remove_source(sid: int, user: User = Depends(pk_user), db: Session = Depends(get_db)):
-    s = mine(db, user, sid)
+@router.delete("/projects/{pid}/sources/{sid}")
+def remove_source(pid: int, sid: int, user: User = Depends(pk_user), db: Session = Depends(get_db)):
+    s = editable(db, access(db, user, pid), user, sid)
     if s.stored:
         (DATA_DIR / s.stored).unlink(missing_ok=True)
     db.delete(s)
@@ -631,36 +657,52 @@ def remove_source(sid: int, user: User = Depends(pk_user), db: Session = Depends
     return {"ok": True}
 
 
-@router.get("/sources/{sid}/file")
-def original(sid: int, user: User = Depends(pk_user), db: Session = Depends(get_db)):
-    s = mine(db, user, sid)
+@router.get("/projects/{pid}/sources/{sid}/file")
+def original(pid: int, sid: int, user: User = Depends(pk_user), db: Session = Depends(get_db)):
+    s = source_in(db, access(db, user, pid), sid)
     if not s.stored or not (DATA_DIR / s.stored).exists():
         raise HTTPException(404, "There is no file for this source.")
     return FileResponse(DATA_DIR / s.stored, filename=s.filename or s.title)
 
 
-def chat_dict(c: PkChat) -> dict:
-    return {"id": c.id, "title": c.title, "updated_at": c.updated_at}
+def chat_dict(c: PkChat, me: User, by: str) -> dict:
+    return {"id": c.id, "title": c.title, "updated_at": c.updated_at, "by": by, "mine": c.user_id == me.id}
 
 
 def message_dict(m: PkMessage) -> dict:
     return {"id": m.id, "role": m.role, "content": m.content, "citations": m.citations or [], "source_ids": m.source_ids or [], "at": m.created_at}
 
 
-@router.get("/chats")
-def chats(user: User = Depends(pk_user), db: Session = Depends(get_db)):
-    return [chat_dict(c) for c in db.scalars(select(PkChat).where(PkChat.user_id == user.id).order_by(PkChat.updated_at.desc()).limit(100))]
+@router.get("/projects/{pid}/chats")
+def chats(pid: int, team: bool = False, user: User = Depends(pk_user), db: Session = Depends(get_db)):
+    """My chats in the project; with team, everyone's (but not visitors'), which needs See team chats."""
+    a = access(db, user, pid)
+    q = select(PkChat, User.name).join(User, User.id == PkChat.user_id).where(PkChat.project_id == pid)
+    if team:
+        if not a.can_see_chats:
+            raise HTTPException(403, "You can't see the team's chats in this project.")
+        q = q.where(or_(PkChat.user_id == user.id, PkChat.visitor.is_(False)))
+    else:
+        q = q.where(PkChat.user_id == user.id)
+    return [chat_dict(c, user, by) for c, by in db.execute(q.order_by(PkChat.updated_at.desc()).limit(100))]
 
 
-@router.get("/chats/{cid}")
-def chat(cid: int, user: User = Depends(pk_user), db: Session = Depends(get_db)):
-    c = my_chat(db, user, cid)
-    return {**chat_dict(c), "messages": [message_dict(m) for m in db.scalars(select(PkMessage).where(PkMessage.chat_id == c.id).order_by(PkMessage.id))]}
+def messages(db: Session, c: PkChat) -> list[dict]:
+    return [message_dict(m) for m in db.scalars(select(PkMessage).where(PkMessage.chat_id == c.id).order_by(PkMessage.id))]
 
 
-@router.delete("/chats/{cid}")
-def remove_chat(cid: int, user: User = Depends(pk_user), db: Session = Depends(get_db)):
-    db.delete(my_chat(db, user, cid))
+@router.get("/projects/{pid}/chats/{cid}")
+def chat(pid: int, cid: int, user: User = Depends(pk_user), db: Session = Depends(get_db)):
+    c = chat_in(db, access(db, user, pid), user, cid)
+    return {**chat_dict(c, user, name_of(db, c.user_id)), "messages": messages(db, c)}
+
+
+@router.delete("/projects/{pid}/chats/{cid}")
+def remove_chat(pid: int, cid: int, user: User = Depends(pk_user), db: Session = Depends(get_db)):
+    c = chat_in(db, access(db, user, pid), user, cid)
+    if c.user_id != user.id:
+        raise HTTPException(403, "Only the person who asked can delete a chat.")
+    db.delete(c)
     db.commit()
     return {"ok": True}
 
@@ -671,18 +713,23 @@ class AskIn(BaseModel):
     chat_id: int | None = None
 
 
-@router.post("/ask")
-def ask(b: AskIn, user: User = Depends(pk_user), db: Session = Depends(get_db)):
+@router.post("/projects/{pid}/ask")
+def ask(pid: int, b: AskIn, user: User = Depends(pk_user), db: Session = Depends(get_db)):
+    a = access(db, user, pid)
     question = b.question.strip()[:4000]
     if not question:
         raise HTTPException(400, "Type a question.")
-    ids = list(db.scalars(select(PkSource.id).where(PkSource.user_id == user.id, PkSource.id.in_(b.source_ids)))) if b.source_ids else []
+    ids = list(db.scalars(select(PkSource.id).where(PkSource.project_id == pid, PkSource.id.in_(b.source_ids)))) if b.source_ids else []
     if b.source_ids and not ids:
         raise HTTPException(400, "Pick at least one source to answer from.")
-    c = my_chat(db, user, b.chat_id) if b.chat_id else None
-    past = [message_dict(m) for m in db.scalars(select(PkMessage).where(PkMessage.chat_id == c.id).order_by(PkMessage.id))] if c else []
+    c = None
+    if b.chat_id:
+        c = db.get(PkChat, b.chat_id)
+        if c is None or c.project_id != pid or c.user_id != user.id:     # a teammate's chat is read-only: you can't ask in it
+            raise HTTPException(404, "That chat does not exist.")
+    past = messages(db, c) if c else []
     last = next((m["content"] for m in reversed(past) if m["role"] == "user"), "")
-    passages = search(db, user.id, f"{last} {question}" if last and len(words(question)) < 4 else question, ids or None)   # a short follow-up leans on the question before it
+    passages = search(db, pid, f"{last} {question}" if last and len(words(question)) < 4 else question, ids or None)   # a short follow-up leans on the question before it
     try:
         text = answer(question, passages, [{"role": m["role"], "content": m["content"]} for m in past])
     except PkError as e:
@@ -690,7 +737,7 @@ def ask(b: AskIn, user: User = Depends(pk_user), db: Session = Depends(get_db)):
     used = sorted({int(n) for n in re.findall(r"\[(\d+)\]", text) if 0 < int(n) <= len(passages)})
     cites = [{"n": n, "source_id": passages[n - 1]["source_id"], "title": passages[n - 1]["title"], "snippet": passages[n - 1]["text"][:700]} for n in used]
     if c is None:
-        c = PkChat(user_id=user.id, title=question[:80])
+        c = PkChat(project_id=pid, user_id=user.id, title=question[:80], visitor=a.role == "visitor")
         db.add(c)
         db.flush()
     db.add(PkMessage(chat_id=c.id, user_id=user.id, role="user", content=question, source_ids=ids))
@@ -698,4 +745,4 @@ def ask(b: AskIn, user: User = Depends(pk_user), db: Session = Depends(get_db)):
     db.add(reply)
     c.updated_at = now()
     db.commit()
-    return {"chat": chat_dict(c), "message": message_dict(reply)}
+    return {"chat": chat_dict(c, user, user.name), "message": message_dict(reply)}

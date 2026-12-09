@@ -539,6 +539,7 @@ class PkChat(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     project_id: Mapped[int | None] = mapped_column(ForeignKey("pk_projects.id", ondelete="CASCADE"), index=True)
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)   # whose chat
+    visitor: Mapped[bool] = mapped_column(Boolean, default=False)         # asked as a visitor of a public project: private to them
     title: Mapped[str] = mapped_column(Text, default="New chat")
     created_at: Mapped[datetime] = mapped_column(TS, default=now)
     updated_at: Mapped[datetime] = mapped_column(TS, default=now)

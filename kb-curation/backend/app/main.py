@@ -22,7 +22,7 @@ from .db import Base, SessionLocal, engine, get_db
 from .diffing import line_diff
 from .pipeline import record
 from .models import (Activity, Category, Chatbot, Comment, CrawlRun, Entry, EntryEvent, KbVersion, LoginSession, Page, PageEvent,
-                     ScopeTopic, SnArticle, SnCategory, Source, User, now)
+                     PkProject, ScopeTopic, SnArticle, SnCategory, Source, User, now)
 from .users import (MIN_PASSWORD, actor, add_user_columns, allowed_cats, article_in, current_user, find_user,
                     hash_password, owned, require_admin, token_hash, verify_password)
 
@@ -102,6 +102,7 @@ async def lifespan(_: FastAPI):
         for table in ("pk_sources", "pk_chunks", "pk_chats"):       # Personal KB became projects; nobody used it before
             con.exec_driver_sql(f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS project_id INTEGER REFERENCES pk_projects(id) ON DELETE CASCADE")
             con.exec_driver_sql(f"CREATE INDEX IF NOT EXISTS ix_{table}_project_id ON {table} (project_id)")
+        con.exec_driver_sql("ALTER TABLE pk_chats ADD COLUMN IF NOT EXISTS visitor BOOLEAN NOT NULL DEFAULT false")
         con.exec_driver_sql("DELETE FROM pk_chats WHERE project_id IS NULL")
         con.exec_driver_sql("DELETE FROM pk_sources WHERE project_id IS NULL")   # their passages go with them (cascade)
     seed()
@@ -1114,10 +1115,11 @@ def delete_user(uid: int, me: User = Depends(require_admin), db: Session = Depen
     if u.id == me.id:
         raise HTTPException(400, "You can't delete yourself.")
     db.execute(delete(LoginSession).where(LoginSession.user_id == u.id))  # signed out everywhere
-    uid_gone = u.id
+    owned = list(db.scalars(select(PkProject.id).where(PkProject.owner_id == u.id)))
     db.delete(u)
     db.commit()
-    personal.forget_user(uid_gone)                            # their Personal KB files go with them
+    personal.forget_projects(owned)                           # the projects they own go with them (cascade); so do their files
+    # personal.forget_user(uid_gone)  replaced by forget_projects: files now live under their project
     return {"ok": True}
 
 
