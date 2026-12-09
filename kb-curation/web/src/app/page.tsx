@@ -2,7 +2,7 @@
 import { ArrowRight, BookOpenCheck, Bot, CheckCircle2, Globe, ListChecks, Lock, LogOut, Maximize2, Rocket } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import type { ReactNode } from "react";
+import { useEffect, type ReactNode } from "react";
 import { api, useApi } from "@/lib/api";
 import { KnowledgeMap, type MapData } from "@/components/knowledge-map";
 import { Badge, Empty, ErrorNote, Loading } from "@/components/ui";
@@ -30,6 +30,10 @@ export default function AllHome() {
   const router = useRouter();
   const q = useApi<Overview>("/api/home", 30000);
   const map = useApi<MapData>("/api/graph");
+  const me = useApi<{ personal_kb: boolean; pk_only: boolean }>("/api/me");
+  const pk = !!me.data?.personal_kb;
+  const pkOnly = !!me.data?.pk_only;
+  useEffect(() => { if (pkOnly) router.replace("/personal"); }, [pkOnly, router]);   // Personal KB is all they can use
   const d = q.data;
   const logout = async () => {
     try { await api("/api/logout", { body: {} }); } catch { /* signed out already */ }
@@ -42,7 +46,8 @@ export default function AllHome() {
           <div className="flex size-7 items-center justify-center rounded-lg bg-brand"><BookOpenCheck className="size-4" /></div>
           <span className="text-[15px] font-semibold tracking-tight">KB Curation</span>
           <span className="ml-2 rounded-full bg-white/10 px-2.5 py-0.5 text-xs text-neutral-300">All knowledge bases</span>
-          <Link href="/personal" className="ml-auto flex items-center gap-1.5 rounded-lg px-2 py-1 text-[13px] text-neutral-300 hover:bg-white/10 hover:text-white"><Lock className="size-3.5" /> Personal KB</Link>
+          <span className="ml-auto" />
+          {pk && <Link href="/personal" className="flex items-center gap-1.5 rounded-lg px-2 py-1 text-[13px] text-neutral-300 hover:bg-white/10 hover:text-white"><Lock className="size-3.5" /> Personal KB</Link>}
           {d && <span className="text-[13px] text-neutral-300">{d.user}</span>}
           <button onClick={logout} className="flex items-center gap-1.5 rounded-lg px-2 py-1 text-[13px] text-neutral-300 hover:bg-white/10 hover:text-white">
             <LogOut className="size-3.5" /> Sign out
@@ -64,7 +69,7 @@ export default function AllHome() {
             </p>
               </div>
               <div className="flex gap-2">
-                <Link href="/personal" className="flex items-center gap-1.5 rounded-[10px] border border-line bg-white px-3 py-2 text-[13px] font-medium shadow-sm hover:bg-subtle"><Lock className="size-3.5" /> Personal KB</Link>
+                {pk && <Link href="/personal" className="flex items-center gap-1.5 rounded-[10px] border border-line bg-white px-3 py-2 text-[13px] font-medium shadow-sm hover:bg-subtle"><Lock className="size-3.5" /> Personal KB</Link>}
                 <Link href="/map" className="flex items-center gap-1.5 rounded-[10px] bg-ink px-3 py-2 text-[13px] font-medium text-white shadow-sm hover:bg-neutral-800"><Maximize2 className="size-3.5" /> Knowledge Map</Link>
               </div>
             </div>
@@ -77,12 +82,14 @@ export default function AllHome() {
             <SectionTitle title="Knowledge bases" sub="Where each one stands, and what waits for a person." />
             <div className="grid gap-4 [grid-template-columns:repeat(auto-fit,minmax(320px,1fr))]">
               {d.kbs.map((k) => <KbCard key={k.key} k={k} admin={d.is_admin} />)}
-              <Link href="/personal" className="group flex flex-col rounded-2xl border border-dashed border-neutral-300 bg-white/60 p-5 transition-colors hover:border-neutral-400 hover:bg-white">
-                <span className="flex size-10 items-center justify-center rounded-xl bg-ink text-white"><Lock className="size-4" /></span>
-                <span className="mt-3 text-base font-semibold group-hover:underline">Personal KB</span>
-                <span className="mt-1 text-sm text-muted">Your own files and notes, private to you. Upload PDFs, Word files and more, then ask questions and get answers only from them.</span>
-                <span className="mt-auto flex items-center gap-1.5 pt-4 text-[13px] font-medium">Open your Personal KB <ArrowRight className="size-3.5" /></span>
-              </Link>
+              {pk && (
+                <Link href="/personal" className="group flex flex-col rounded-2xl border border-dashed border-neutral-300 bg-white/60 p-5 transition-colors hover:border-neutral-400 hover:bg-white">
+                  <span className="flex size-10 items-center justify-center rounded-xl bg-ink text-white"><Lock className="size-4" /></span>
+                  <span className="mt-3 text-base font-semibold group-hover:underline">Personal KB</span>
+                  <span className="mt-1 text-sm text-muted">Projects of files and notes, just for you or shared with a team. Upload PDFs, Word files and more, then ask questions and get answers only from them.</span>
+                  <span className="mt-auto flex items-center gap-1.5 pt-4 text-[13px] font-medium">Open Personal KB <ArrowRight className="size-3.5" /></span>
+                </Link>
+              )}
             </div>
             <SectionTitle title="Knowledge Map" sub="Every knowledge base as connected pieces: categories, the web pages they follow and the chatbots. Turn on Articles to see each one."
               action={<Link href="/map" className="flex shrink-0 items-center gap-1.5 rounded-[10px] border border-line bg-white px-3 py-1.5 text-[13px] font-medium shadow-sm hover:bg-subtle"><Maximize2 className="size-3.5" /> Open full screen</Link>} />

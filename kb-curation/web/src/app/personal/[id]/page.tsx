@@ -6,6 +6,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { API, api, useApi } from "@/lib/api";
 import { Avatar, Badge, Button, Drawer, ErrorNote, inputCls, Label, Loading, Modal, Tabs, ToastProvider, useToast } from "@/components/ui";
 import { ago, cn } from "@/lib/utils";
+import { Bar, PK_OFF, type Me } from "../bar";
 import { TeamPicker, type Member, type Project } from "../team";
 
 /* Inside one Personal KB project: its files and notes, and chats that answer from them. What shows depends on your
@@ -38,7 +39,7 @@ function Personal() {
   const list = useApi<Sources>(p ? `${base}/sources` : null);
   const chats = useApi<Chat[]>(p ? `${base}/chats` : null);
   const teamChats = useApi<Chat[]>(p?.can_see_chats ? `${base}/chats?team=1` : null);
-  const me = useApi<{ id: number; name: string }>("/api/me");
+  const me = useApi<Me>("/api/me");
   const [off, setOff] = useState<Set<number>>(new Set());          // sources left out of answers
   const [find, setFind] = useState("");
   const [open, setOpen] = useState<{ id: number; snippet?: string } | "new-note" | null>(null);
@@ -134,15 +135,16 @@ function Personal() {
   if (project.error && !p) {
     return (
       <div className="flex h-full flex-col bg-subtle">
-        <Bar name={me.data?.name} />
+        <Bar me={me.data} />
         <div className="mx-auto mt-16 max-w-md px-6 text-center">
-          {project.error === GONE ? <p className="text-sm text-muted">This project doesn&apos;t exist or you&apos;re not in it.</p> : <ErrorNote>{project.error}</ErrorNote>}
-          <Link href="/personal" className="mt-4 inline-flex items-center gap-1.5 text-[13px] font-medium text-ink hover:underline"><ArrowLeft className="size-3.5" /> Back to your projects</Link>
+          {project.error === GONE ? <p className="text-sm text-muted">This project doesn&apos;t exist or you&apos;re not in it.</p>
+            : project.error === PK_OFF ? <p className="text-sm text-muted">{PK_OFF} Ask an admin if you need it.</p> : <ErrorNote>{project.error}</ErrorNote>}
+          {project.error !== PK_OFF && <Link href="/personal" className="mt-4 inline-flex items-center gap-1.5 text-[13px] font-medium text-ink hover:underline"><ArrowLeft className="size-3.5" /> Back to your projects</Link>}
         </div>
       </div>
     );
   }
-  if (!p) return <div className="flex h-full flex-col bg-subtle"><Bar name={me.data?.name} /><Loading /></div>;
+  if (!p) return <div className="flex h-full flex-col bg-subtle"><Bar me={me.data} /><Loading /></div>;
 
   const visitor = p.role === "visitor";
   const people = [p.owner, ...p.team.map((m) => ({ id: m.user_id, name: m.name }))];
@@ -152,7 +154,7 @@ function Personal() {
       onDragOver={(e) => { if (p.can_upload && e.dataTransfer.types.includes("Files")) { e.preventDefault(); setDrag(true); } }}
       onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDrag(false); }}
       onDrop={(e) => { e.preventDefault(); setDrag(false); if (p.can_upload && e.dataTransfer.files.length) upload(e.dataTransfer.files); }}>
-      <Bar name={me.data?.name} />
+      <Bar me={me.data} />
       <div className="flex shrink-0 items-center gap-3 border-b border-line bg-white px-6 py-3">
         <Link href="/personal" className="flex items-center gap-1 text-[13px] text-muted hover:text-ink"><ArrowLeft className="size-3.5" /> Projects</Link>
         <div className="min-w-0">
@@ -341,7 +343,7 @@ function Personal() {
   );
 }
 
-/** The dark bar on top, the same on every Personal KB page. */
+/* Replaced by Bar in ../bar.tsx (shared with the list page; Sign out for Personal-KB-only users):
 function Bar({ name }: { name?: string }) {
   return (
     <header className="shrink-0 bg-[#161616] text-white">
@@ -356,6 +358,7 @@ function Bar({ name }: { name?: string }) {
     </header>
   );
 }
+*/
 
 /** Who is in the project. The owner changes it here; members see it read-only. */
 function TeamPanel({ base, p, meId, onClose, onSaved }: { base: string; p: Full; meId?: number; onClose: () => void; onSaved: () => void }) {

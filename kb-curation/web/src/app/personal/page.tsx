@@ -1,5 +1,5 @@
 "use client";
-import { ArrowLeft, BookOpenCheck, Globe, Lock, Plus, Search } from "lucide-react";
+import { Globe, Lock, Plus, Search } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Suspense, useState, type ReactNode } from "react";
@@ -7,6 +7,7 @@ import { api, useApi } from "@/lib/api";
 import { useUrlState } from "@/lib/url-state";
 import { ago, cn } from "@/lib/utils";
 import { Avatar, Badge, Button, ErrorNote, inputCls, Label, Loading, Modal, Tabs, ToastProvider, useToast } from "@/components/ui";
+import { Bar, PK_OFF, type Me } from "./bar";
 import { TeamPicker, type Member, type Project } from "./team";
 
 /* Personal KB: the projects you own or are in, and the public ones others shared (Other KBs). */
@@ -20,7 +21,7 @@ export default function ProjectsPage() {
 function Projects() {
   const mine = useApi<{ projects: Project[]; can_create: boolean }>("/api/personal/projects");
   const other = useApi<Project[]>("/api/personal/public");
-  const me = useApi<{ id: number; name: string }>("/api/me");
+  const me = useApi<Me>("/api/me");
   const [tab, setTab] = useUrlState<Tab>("tab", "mine");
   const [find, setFind] = useState("");
   const [creating, setCreating] = useState(false);
@@ -30,17 +31,8 @@ function Projects() {
   const found = (other.data ?? []).filter((p) => !q || `${p.name} ${p.owner.name}`.toLowerCase().includes(q));
   return (
     <div className="flex h-full flex-col overflow-y-auto bg-subtle">
-      <header className="shrink-0 bg-[#161616] text-white">
-        <div className="flex items-center gap-2.5 px-6 py-3.5">
-          <Link href="/" className="flex items-center gap-2.5">
-            <div className="flex size-7 items-center justify-center rounded-lg bg-brand"><BookOpenCheck className="size-4" /></div>
-            <span className="text-[15px] font-semibold tracking-tight">KB Curation</span>
-          </Link>
-          <span className="ml-2 flex items-center gap-1.5 rounded-full bg-white/10 px-2.5 py-0.5 text-xs text-neutral-300"><Lock className="size-3" /> Personal KB{me.data ? ` · ${me.data.name}` : ""}</span>
-          <Link href="/" className="ml-auto flex items-center gap-1.5 rounded-lg px-2 py-1 text-[13px] text-neutral-300 hover:bg-white/10 hover:text-white"><ArrowLeft className="size-3.5" /> All knowledge bases</Link>
-        </div>
-      </header>
-
+      <Bar me={me.data} />
+      {mine.error === PK_OFF ? <p className="mx-auto mt-16 max-w-md px-6 text-center text-sm text-muted">{PK_OFF} Ask an admin if you need it.</p> : (
       <main className="mx-auto w-full max-w-6xl px-7 py-6">
         <div className="flex items-start gap-4">
           <div>
@@ -91,6 +83,7 @@ function Projects() {
           </>
         )}
       </main>
+      )}
       {creating && <NewProject onClose={() => setCreating(false)} />}
     </div>
   );
