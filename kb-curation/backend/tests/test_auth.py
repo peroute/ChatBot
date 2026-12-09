@@ -70,8 +70,10 @@ def test_routes_need_login() -> None:
 
 
 def test_only_login_is_public() -> None:
-    def needs_login(r: APIRoute) -> bool:
-        return any(d.call is current_user for d in r.dependant.dependencies)
+    from app.personal import pk_user
+
+    def needs_login(r: APIRoute) -> bool:                   # pk_user itself depends on current_user
+        return any(d.call in (current_user, pk_user) for d in r.dependant.dependencies)
 
     # routes added straight on `app` are the only ones outside the locked router
     direct = [r for r in app.routes if isinstance(r, APIRoute)]

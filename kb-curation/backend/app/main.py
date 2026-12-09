@@ -99,6 +99,11 @@ async def lifespan(_: FastAPI):
         con.exec_driver_sql("ALTER TABLE cb_sources ADD COLUMN IF NOT EXISTS filename TEXT")
         con.exec_driver_sql("ALTER TABLE sn_articles ADD COLUMN IF NOT EXISTS keywords JSONB DEFAULT '[]'")
         add_user_columns(con)
+        for table in ("pk_sources", "pk_chunks", "pk_chats"):       # Personal KB became projects; nobody used it before
+            con.exec_driver_sql(f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS project_id INTEGER REFERENCES pk_projects(id) ON DELETE CASCADE")
+            con.exec_driver_sql(f"CREATE INDEX IF NOT EXISTS ix_{table}_project_id ON {table} (project_id)")
+        con.exec_driver_sql("DELETE FROM pk_chats WHERE project_id IS NULL")
+        con.exec_driver_sql("DELETE FROM pk_sources WHERE project_id IS NULL")   # their passages go with them (cascade)
     seed()
     # Previous architecture, hidden for now: the website crawler and its schedule (it can call OpenAI on every run).
     # pipeline.start_background()

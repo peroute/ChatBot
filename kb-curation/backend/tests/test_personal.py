@@ -30,6 +30,82 @@ def test_split_and_read(tmp_path) -> None:
 
 
 @needs_db
+def test_projects_and_access(env, monkeypatch, tmp_path) -> None:
+    from fastapi.testclient import TestClient
+
+    from app import personal as pk
+    from app.db import get_db
+    from app.main import app
+    from app.models import User
+    from app.users import current_user
+
+    s = env[0]
+    pat, lee = User(name="Pat", password_hash="x"), User(name="Lee", password_hash="x")
+    kim = User(name="Kim", password_hash="x", personal_kb=False)
+    sky = User(name="Sky", password_hash="x", pk_can_create=False)
+    ada = User(name="Ada", password_hash="x", is_admin=True)
+    s.add_all([pat, lee, kim, sky, ada])
+    s.commit()
+    who = {"u": pat}
+    app.dependency_overrides[get_db] = lambda: s
+    app.dependency_overrides[current_user] = lambda: who["u"]
+    monkeypatch.setattr(pk, "DATA_DIR", tmp_path)
+    c = TestClient(app)
+    try:
+        r = c.post("/api/personal/projects", json={"name": "Robot", "members": [{"user_id": lee.id, "can_upload": True}]})
+        assert r.status_code == 200, r.text
+        p = r.json()
+        pid = p["id"]
+        assert p["role"] == "owner" and p["members"] == 2 and p["owner"] == {"id": pat.id, "name": "Pat"}
+        assert c.post("/api/personal/projects", json={"name": "  "}).status_code == 400
+        for bad in ([{"user_id": pat.id}], [{"user_id": lee.id}, {"user_id": lee.id}], [{"user_id": 99999}], [{"user_id": kim.id}]):
+            assert c.post("/api/personal/projects", json={"name": "X", "members": bad}).status_code == 400
+            assert c.put(f"/api/personal/projects/{pid}/members", json=bad).status_code == 400
+        assert [x["name"] for x in c.get("/api/personal/projects").json()["projects"]] == ["Robot"]   # nothing half-made
+        assert sorted(x["name"] for x in c.get("/api/personal/people").json()) == ["Ada", "Lee", "Sky"]
+        (tmp_path / "personal" / "projects" / str(pid)).mkdir(parents=True)
+
+        who["u"] = kim                                                         # Personal KB off for her
+        assert c.get("/api/personal/projects").status_code == 403
+        who["u"] = sky                                                         # may use it, not create
+        assert c.post("/api/personal/projects", json={"name": "Mine"}).status_code == 403
+        assert c.get("/api/personal/projects").json() == {"projects": [], "can_create": False}
+
+        who["u"] = lee
+        mine = c.get("/api/personal/projects").json()
+        assert mine["can_create"] is True
+        assert [(x["name"], x["role"], x["can_upload"], x["can_see_chats"]) for x in mine["projects"]] == [("Robot", "member", True, False)]
+        assert [m["name"] for m in c.get(f"/api/personal/projects/{pid}").json()["team"]] == ["Lee"]
+        assert c.patch(f"/api/personal/projects/{pid}", json={"name": "Mine"}).status_code == 403
+        assert c.delete(f"/api/personal/projects/{pid}").status_code == 403
+        assert c.put(f"/api/personal/projects/{pid}/members", json=[]).status_code == 403
+        assert c.get(f"/api/personal/projects/{pid}").json()["name"] == "Robot"                    # nothing written
+
+        who["u"] = ada                                                         # an admin, not a member: no such project
+        assert c.get(f"/api/personal/projects/{pid}").status_code == 404 and c.get("/api/personal/public").json() == []
+        who["u"] = pat
+        assert c.patch(f"/api/personal/projects/{pid}", json={"is_public": True}).json()["is_public"] is True
+        who["u"] = ada
+        seen = c.get(f"/api/personal/projects/{pid}").json()
+        assert seen["role"] == "visitor" and seen["team"] == [] and not seen["can_upload"]
+        assert [x["name"] for x in c.get("/api/personal/public").json()] == ["Robot"]
+        assert c.get("/api/personal/projects").json()["projects"] == []      # a visitor is not in it
+
+        who["u"] = pat
+        assert c.put(f"/api/personal/projects/{pid}/members", json=[]).status_code == 200
+        assert c.patch(f"/api/personal/projects/{pid}", json={"is_public": False}).status_code == 200
+        who["u"] = lee                                                         # removed: gone at once
+        assert c.get(f"/api/personal/projects/{pid}").status_code == 404
+
+        who["u"] = pat
+        assert c.delete(f"/api/personal/projects/{pid}").json() == {"ok": True}
+        assert c.get("/api/personal/projects").json()["projects"] == []
+        assert not (tmp_path / "personal" / "projects" / str(pid)).exists()
+    finally:
+        app.dependency_overrides.clear()
+
+
+@needs_db
 def test_personal_kb_is_private_and_answers_from_chosen_sources(env, monkeypatch, tmp_path) -> None:
     from fastapi.testclient import TestClient
 

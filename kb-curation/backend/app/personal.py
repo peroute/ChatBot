@@ -1,10 +1,11 @@
-"""Personal KB: a private knowledge base for each person.
+"""Personal KB: knowledge bases ("projects") of files and notes, for one person or a small team.
 
-A person uploads files (PDF, Word, PowerPoint, Excel, text) and writes notes. Each one is read, cut into passages and
+A project has one owner and any number of members, each with two switches: add files, and see the team's chats. The
+owner can make it public, so anyone signed in can read and ask it. A person uploads files (PDF, Word, PowerPoint, Excel, text) and writes notes. Each one is read, cut into passages and
 indexed. The chat answers a question from the sources the person picked, with a hybrid search: keyword ranking (BM25)
 and meaning (embeddings), merged with reciprocal rank fusion, then an answer written only from those passages, with
-citations. Everything here is filtered by the signed-in user: nobody else, admins included, can list, open or ask
-another person's sources.
+citations. Every route checks `access()` first: someone who is not in a project, admins included, gets 404 as if it
+did not exist.
 """
 from __future__ import annotations
 
@@ -17,20 +18,22 @@ import threading
 import time
 import zipfile
 from collections import Counter
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 
 import httpx
 import numpy as np
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, or_, select
 from sqlalchemy.orm import Session
 
 from . import ai
 from .config import DATA_DIR, OPENAI_API_KEY, PERSONAL_EMBED_MODEL, PERSONAL_MAX_FILE_MB
 from .db import SessionLocal, get_db
-from .models import PkChat, PkChunk, PkMessage, PkSource, User, now
+from .models import PkChat, PkChunk, PkMember, PkMessage, PkProject, PkSource, User, now
 from .users import current_user
 
 router = APIRouter(prefix="/api/personal")
@@ -243,6 +246,12 @@ def forget_user(user_id: int) -> None:
     shutil.rmtree(DATA_DIR / "personal" / str(user_id), ignore_errors=True)
 
 
+def forget_projects(ids: list[int]) -> None:
+    """Remove deleted projects' uploaded files (their rows go with the project)."""
+    for pid in ids:
+        shutil.rmtree(DATA_DIR / "personal" / "projects" / str(pid), ignore_errors=True)
+
+
 # ── hybrid search ─────────────────────────────────────────────────────────────
 
 WORD = re.compile(r"[a-z0-9]+(?:['’][a-z]+)?")
@@ -309,7 +318,185 @@ def answer(question: str, passages: list[dict], history: list[dict]) -> str:
         raise PkError(f"The AI did not answer ({e}). Try again in a moment.") from e
 
 
-# ── API: everything below is the signed-in person's own ───────────────────────
+# ── projects: who is in what, and what they may do ────────────────────────────
+
+def pk_user(user: User = Depends(current_user)) -> User:
+    """The signed-in user, if Personal KB is on for them (admins always). Every route here depends on this."""
+    if not (user.is_admin or user.personal_kb):
+        raise HTTPException(403, "Personal KB is not turned on for your account.")
+    return user
+
+
+def can_create(user: User) -> bool:
+    return user.is_admin or user.pk_can_create
+
+
+@dataclass
+class Access:
+    project: PkProject
+    role: Literal["owner", "member", "visitor"]
+    can_upload: bool
+    can_see_chats: bool
+
+
+def access(db: Session, user: User, pid: int) -> Access:
+    """What this person may do in the project. Not in it and not public: 404, as if it did not exist (admins too)."""
+    p = db.get(PkProject, pid)
+    if p is not None:
+        if p.owner_id == user.id:
+            return Access(p, "owner", True, True)
+        m = db.scalar(select(PkMember).where(PkMember.project_id == pid, PkMember.user_id == user.id))
+        if m is not None:
+            return Access(p, "member", m.can_upload, m.can_see_chats)
+        if p.is_public:
+            return Access(p, "visitor", False, False)
+    raise HTTPException(404, "That project does not exist.")
+
+
+def owner_only(a: Access) -> None:
+    if a.role != "owner":
+        raise HTTPException(403, "Only the project's owner can do that.")
+
+
+def project_dict(db: Session, p: PkProject, a: Access) -> dict:
+    owner = db.get(User, p.owner_id)
+    members = db.scalar(select(func.count()).select_from(PkMember).where(PkMember.project_id == p.id)) or 0
+    files = db.scalar(select(func.count()).select_from(PkSource).where(PkSource.project_id == p.id)) or 0
+    return {"id": p.id, "name": p.name, "description": p.description, "is_public": p.is_public,
+            "owner": {"id": p.owner_id, "name": owner.name if owner else ""}, "role": a.role, "can_upload": a.can_upload,
+            "can_see_chats": a.can_see_chats, "members": members + 1, "files": files, "updated_at": p.updated_at}
+
+
+class MemberIn(BaseModel):
+    user_id: int
+    can_upload: bool = False
+    can_see_chats: bool = False
+
+
+class ProjectIn(BaseModel):
+    name: str
+    description: str = ""
+    is_public: bool = False
+    members: list[MemberIn] = []
+
+
+class ProjectPatch(BaseModel):
+    name: str | None = None
+    description: str | None = None
+    is_public: bool | None = None
+
+
+def check_members(db: Session, owner_id: int, members: list[MemberIn]) -> None:
+    """400 naming the problem, before anything is written: someone twice, the owner, an unknown id, Personal KB off."""
+    ids = [m.user_id for m in members]
+    if len(set(ids)) != len(ids):
+        raise HTTPException(400, "The same person is in the list twice.")
+    if owner_id in ids:
+        raise HTTPException(400, "The owner is already in the project. Don't add them as a member.")
+    found = {u.id: u for u in db.scalars(select(User).where(User.id.in_(ids)))} if ids else {}
+    for i in ids:
+        u = found.get(i)
+        if u is None:
+            raise HTTPException(400, "One of the people picked does not have an account.")
+        if not (u.is_admin or u.personal_kb):
+            raise HTTPException(400, f"{u.name} does not have Personal KB turned on.")
+
+
+def team(db: Session, pid: int) -> list[dict]:
+    rows = db.execute(select(PkMember, User.name).join(User, User.id == PkMember.user_id)
+                      .where(PkMember.project_id == pid).order_by(User.name)).all()
+    return [{"user_id": m.user_id, "name": name, "can_upload": m.can_upload, "can_see_chats": m.can_see_chats, "added_at": m.added_at}
+            for m, name in rows]
+
+
+@router.get("/projects")
+def projects(user: User = Depends(pk_user), db: Session = Depends(get_db)):
+    mine = db.scalars(select(PkProject).where(or_(PkProject.owner_id == user.id, PkProject.id.in_(
+        select(PkMember.project_id).where(PkMember.user_id == user.id)))).order_by(PkProject.updated_at.desc(), PkProject.id.desc()))
+    return {"projects": [project_dict(db, p, access(db, user, p.id)) for p in mine], "can_create": can_create(user)}
+
+
+@router.post("/projects")
+def create_project(b: ProjectIn, user: User = Depends(pk_user), db: Session = Depends(get_db)):
+    if not can_create(user):
+        raise HTTPException(403, "You can't create projects. Ask an admin to turn it on.")
+    name = b.name.strip()[:200]
+    if not name:
+        raise HTTPException(400, "Give the project a name.")
+    check_members(db, user.id, b.members)
+    p = PkProject(name=name, description=b.description.strip()[:2000], owner_id=user.id, is_public=b.is_public)
+    db.add(p)
+    db.flush()
+    db.add_all(PkMember(project_id=p.id, user_id=m.user_id, can_upload=m.can_upload, can_see_chats=m.can_see_chats) for m in b.members)
+    db.commit()
+    return project_dict(db, p, access(db, user, p.id))
+
+
+@router.get("/projects/{pid}")
+def project(pid: int, user: User = Depends(pk_user), db: Session = Depends(get_db)):
+    a = access(db, user, pid)
+    return {**project_dict(db, a.project, a), "team": [] if a.role == "visitor" else team(db, pid)}
+
+
+@router.patch("/projects/{pid}")
+def update_project(pid: int, b: ProjectPatch, user: User = Depends(pk_user), db: Session = Depends(get_db)):
+    a = access(db, user, pid)
+    owner_only(a)
+    p = a.project
+    if b.name is not None:
+        if not b.name.strip():
+            raise HTTPException(400, "Give the project a name.")
+        p.name = b.name.strip()[:200]
+    if b.description is not None:
+        p.description = b.description.strip()[:2000]
+    if b.is_public is not None:
+        p.is_public = b.is_public
+    p.updated_at = now()
+    db.commit()
+    return project_dict(db, p, a)
+
+
+@router.delete("/projects/{pid}")
+def delete_project(pid: int, user: User = Depends(pk_user), db: Session = Depends(get_db)):
+    owner_only(access(db, user, pid))
+    db.execute(delete(PkProject).where(PkProject.id == pid))   # sources, passages, chats and members go with it (cascade)
+    db.commit()
+    forget_projects([pid])
+    return {"ok": True}
+
+
+@router.put("/projects/{pid}/members")
+def set_members(pid: int, b: list[MemberIn], user: User = Depends(pk_user), db: Session = Depends(get_db)):
+    """Replace the team. People who stay keep their added date; their switches are updated."""
+    owner_only(access(db, user, pid))
+    check_members(db, user.id, b)
+    have = {m.user_id: m for m in db.scalars(select(PkMember).where(PkMember.project_id == pid))}
+    keep = {m.user_id for m in b}
+    for uid, m in have.items():
+        if uid not in keep:
+            db.delete(m)
+    for m in b:
+        row = have.get(m.user_id) or PkMember(project_id=pid, user_id=m.user_id)
+        row.can_upload, row.can_see_chats = m.can_upload, m.can_see_chats
+        db.add(row)
+    db.commit()
+    return project(pid, user, db)
+
+
+@router.get("/public")
+def public(user: User = Depends(pk_user), db: Session = Depends(get_db)):
+    rows = db.scalars(select(PkProject).where(PkProject.is_public).order_by(PkProject.updated_at.desc(), PkProject.id.desc()))
+    return [project_dict(db, p, access(db, user, p.id)) for p in rows]
+
+
+@router.get("/people")
+def people(user: User = Depends(pk_user), db: Session = Depends(get_db)):
+    """Everyone who could be added to a project: Personal KB on (admins always), not the caller."""
+    rows = db.scalars(select(User).where(or_(User.is_admin, User.personal_kb), User.id != user.id).order_by(User.name))
+    return [{"id": u.id, "name": u.name} for u in rows]
+
+
+# ── API: sources, chats and questions ─────────────────────────────────────────
 
 def source_dict(s: PkSource, full: bool = False, chars: int | None = None) -> dict:
     d = {"id": s.id, "kind": s.kind, "title": s.title, "filename": s.filename, "size": s.size, "status": s.status, "error": s.error,
@@ -335,7 +522,7 @@ def my_chat(db: Session, user: User, cid: int) -> PkChat:
 
 
 @router.get("/sources")
-def sources(user: User = Depends(current_user), db: Session = Depends(get_db)):
+def sources(user: User = Depends(pk_user), db: Session = Depends(get_db)):
     from sqlalchemy.orm import defer
     rows = db.execute(select(PkSource, func.length(PkSource.text)).options(defer(PkSource.text))    # the list is polled: never pull the texts
                       .where(PkSource.user_id == user.id).order_by(PkSource.updated_at.desc())).all()
@@ -344,7 +531,7 @@ def sources(user: User = Depends(current_user), db: Session = Depends(get_db)):
 
 
 @router.post("/sources/upload")
-async def upload(request: Request, filename: str, user: User = Depends(current_user), db: Session = Depends(get_db)):
+async def upload(request: Request, filename: str, user: User = Depends(pk_user), db: Session = Depends(get_db)):
     name = Path(filename).name.strip()[:200] or "file"
     ext = Path(name).suffix.lower()
     if ext not in TYPES:
@@ -379,7 +566,7 @@ class NoteIn(BaseModel):
 
 
 @router.post("/sources/note")
-def add_note(b: NoteIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
+def add_note(b: NoteIn, user: User = Depends(pk_user), db: Session = Depends(get_db)):
     text = tidy(b.content)
     s = PkSource(user_id=user.id, kind="note", title=b.title.strip()[:200] or "Untitled note", text=text, size=len(text.encode()),
                  status="indexing" if text else "ready")
@@ -391,7 +578,7 @@ def add_note(b: NoteIn, user: User = Depends(current_user), db: Session = Depend
 
 
 @router.get("/sources/{sid}")
-def source(sid: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+def source(sid: int, user: User = Depends(pk_user), db: Session = Depends(get_db)):
     return source_dict(mine(db, user, sid), full=True)
 
 
@@ -401,7 +588,7 @@ class SourceIn(BaseModel):
 
 
 @router.put("/sources/{sid}")
-def save_source(sid: int, b: SourceIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
+def save_source(sid: int, b: SourceIn, user: User = Depends(pk_user), db: Session = Depends(get_db)):
     s = mine(db, user, sid)
     again = False
     if b.title is not None and b.title.strip() and b.title.strip() != s.title:
@@ -426,7 +613,7 @@ def save_source(sid: int, b: SourceIn, user: User = Depends(current_user), db: S
 
 
 @router.post("/sources/{sid}/reindex")
-def reindex(sid: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+def reindex(sid: int, user: User = Depends(pk_user), db: Session = Depends(get_db)):
     s = mine(db, user, sid)
     s.status, s.error = "indexing", None
     db.commit()
@@ -435,7 +622,7 @@ def reindex(sid: int, user: User = Depends(current_user), db: Session = Depends(
 
 
 @router.delete("/sources/{sid}")
-def remove_source(sid: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+def remove_source(sid: int, user: User = Depends(pk_user), db: Session = Depends(get_db)):
     s = mine(db, user, sid)
     if s.stored:
         (DATA_DIR / s.stored).unlink(missing_ok=True)
@@ -445,7 +632,7 @@ def remove_source(sid: int, user: User = Depends(current_user), db: Session = De
 
 
 @router.get("/sources/{sid}/file")
-def original(sid: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+def original(sid: int, user: User = Depends(pk_user), db: Session = Depends(get_db)):
     s = mine(db, user, sid)
     if not s.stored or not (DATA_DIR / s.stored).exists():
         raise HTTPException(404, "There is no file for this source.")
@@ -461,18 +648,18 @@ def message_dict(m: PkMessage) -> dict:
 
 
 @router.get("/chats")
-def chats(user: User = Depends(current_user), db: Session = Depends(get_db)):
+def chats(user: User = Depends(pk_user), db: Session = Depends(get_db)):
     return [chat_dict(c) for c in db.scalars(select(PkChat).where(PkChat.user_id == user.id).order_by(PkChat.updated_at.desc()).limit(100))]
 
 
 @router.get("/chats/{cid}")
-def chat(cid: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+def chat(cid: int, user: User = Depends(pk_user), db: Session = Depends(get_db)):
     c = my_chat(db, user, cid)
     return {**chat_dict(c), "messages": [message_dict(m) for m in db.scalars(select(PkMessage).where(PkMessage.chat_id == c.id).order_by(PkMessage.id))]}
 
 
 @router.delete("/chats/{cid}")
-def remove_chat(cid: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+def remove_chat(cid: int, user: User = Depends(pk_user), db: Session = Depends(get_db)):
     db.delete(my_chat(db, user, cid))
     db.commit()
     return {"ok": True}
@@ -485,7 +672,7 @@ class AskIn(BaseModel):
 
 
 @router.post("/ask")
-def ask(b: AskIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
+def ask(b: AskIn, user: User = Depends(pk_user), db: Session = Depends(get_db)):
     question = b.question.strip()[:4000]
     if not question:
         raise HTTPException(400, "Type a question.")

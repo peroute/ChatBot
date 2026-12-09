@@ -248,6 +248,8 @@ class User(Base):
     is_admin: Mapped[bool] = mapped_column(Boolean, default=False)   # opens every KB and manages users
     kb_ids: Mapped[list] = mapped_column(JSONB, default=list)        # chatbot ids a non-admin may open whole
     cat_ids: Mapped[list] = mapped_column(JSONB, default=list)       # sn_categories ids (with subcategories) a non-admin may open
+    personal_kb: Mapped[bool] = mapped_column(Boolean, default=True)   # may use Personal KB (admins always may)
+    pk_can_create: Mapped[bool] = mapped_column(Boolean, default=True) # may create Personal KB projects (admins always may)
     created_at: Mapped[datetime] = mapped_column(TS, default=now)
 
 
@@ -472,13 +474,39 @@ class CbSource(Base):
     filename: Mapped[str | None] = mapped_column(Text)               # the document's file name, reused so the chatbot's index keeps the same source name
 
 
-# ── Personal KB: each person's own files and notes, and the chats that answer from them. Private to that person. ──
+# ── Personal KB: projects of files and notes, and the chats that answer from them. Only the owner and members see a
+# project, unless the owner makes it public to everyone signed in. ──
+
+class PkProject(Base):
+    """One Personal KB. Its owner is `owner_id`; the teammates are rows of pk_members."""
+    __tablename__ = "pk_projects"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(Text)
+    description: Mapped[str] = mapped_column(Text, default="")
+    owner_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    is_public: Mapped[bool] = mapped_column(Boolean, default=False)       # shown in Other KBs to everyone signed in
+    created_at: Mapped[datetime] = mapped_column(TS, default=now)
+    updated_at: Mapped[datetime] = mapped_column(TS, default=now)
+
+
+class PkMember(Base):
+    """A teammate in a project, with the two things the owner can switch on for them."""
+    __tablename__ = "pk_members"
+    __table_args__ = (UniqueConstraint("project_id", "user_id"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    project_id: Mapped[int] = mapped_column(ForeignKey("pk_projects.id", ondelete="CASCADE"), index=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    can_upload: Mapped[bool] = mapped_column(Boolean, default=False)      # add files and notes, edit their own
+    can_see_chats: Mapped[bool] = mapped_column(Boolean, default=False)   # read everyone's chats in the project
+    added_at: Mapped[datetime] = mapped_column(TS, default=now)
+
 
 class PkSource(Base):
     """One thing a person added to their Personal KB: an uploaded file or a note written here."""
     __tablename__ = "pk_sources"
     id: Mapped[int] = mapped_column(primary_key=True)
-    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    project_id: Mapped[int | None] = mapped_column(ForeignKey("pk_projects.id", ondelete="CASCADE"), index=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)   # who added it
     kind: Mapped[str] = mapped_column(String(8), default="file")          # file | note
     title: Mapped[str] = mapped_column(Text)
     filename: Mapped[str | None] = mapped_column(Text)                    # the name it was uploaded with
@@ -499,6 +527,7 @@ class PkChunk(Base):
     __tablename__ = "pk_chunks"
     id: Mapped[int] = mapped_column(primary_key=True)
     source_id: Mapped[int] = mapped_column(ForeignKey("pk_sources.id", ondelete="CASCADE"), index=True)
+    project_id: Mapped[int | None] = mapped_column(ForeignKey("pk_projects.id", ondelete="CASCADE"), index=True)
     user_id: Mapped[int] = mapped_column(Integer, index=True)
     position: Mapped[int] = mapped_column(Integer)
     text: Mapped[str] = mapped_column(Text)
@@ -508,7 +537,8 @@ class PkChunk(Base):
 class PkChat(Base):
     __tablename__ = "pk_chats"
     id: Mapped[int] = mapped_column(primary_key=True)
-    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    project_id: Mapped[int | None] = mapped_column(ForeignKey("pk_projects.id", ondelete="CASCADE"), index=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)   # whose chat
     title: Mapped[str] = mapped_column(Text, default="New chat")
     created_at: Mapped[datetime] = mapped_column(TS, default=now)
     updated_at: Mapped[datetime] = mapped_column(TS, default=now)
