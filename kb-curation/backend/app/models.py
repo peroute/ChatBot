@@ -555,3 +555,20 @@ class PkMessage(Base):
     citations: Mapped[list] = mapped_column(JSONB, default=list)          # [{n, source_id, title, snippet}]
     source_ids: Mapped[list] = mapped_column(JSONB, default=list)         # what the question was asked of; empty = everything
     created_at: Mapped[datetime] = mapped_column(TS, default=now)
+
+
+class TryLog(Base):
+    """One question asked of the live chatbot with "Try in chatbot", and what it answered: the widget's history."""
+    __tablename__ = "try_logs"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    chatbot_id: Mapped[int] = mapped_column(ForeignKey("chatbots.id", ondelete="CASCADE"), index=True)
+    user_id: Mapped[int | None] = mapped_column(Integer, index=True)
+    actor: Mapped[str] = mapped_column(String(80), default="")
+    article_id: Mapped[int | None] = mapped_column(ForeignKey("sn_articles.id", ondelete="SET NULL"))
+    entry_id: Mapped[int | None] = mapped_column(ForeignKey("cb_entries.id", ondelete="SET NULL"))
+    question: Mapped[str] = mapped_column(Text)
+    answer: Mapped[str] = mapped_column(Text, default="")
+    verdict: Mapped[str | None] = mapped_column(String(8))       # uses | partly | no, when asked from an article
+    reason: Mapped[str] = mapped_column(Text, default="")
+    seconds: Mapped[float | None] = mapped_column(Float)
+    created_at: Mapped[datetime] = mapped_column(TS, default=now, index=True)
