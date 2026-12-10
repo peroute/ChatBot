@@ -7,7 +7,7 @@ import { api, useApi } from "@/lib/api";
 import type { SnArticle, SnArticleDetail } from "@/lib/sn";
 import { useBot } from "@/components/shell";
 import { Rich } from "@/components/rich";
-import { TryChat } from "@/components/try-chat";
+import { useTrySubject } from "@/components/try-chat";
 import { WordDiff } from "@/components/word-diff";
 import { Badge, Button, Card, ErrorNote, inputCls, Loading, Modal, Page, SnStateBadge, Tabs, useToast } from "@/components/ui";
 import { cn, dateTime, shortUrl } from "@/lib/utils";
@@ -50,6 +50,7 @@ function Inner() {
   const router = useRouter();
   const toast = useToast();
   const { data: a, error, setData } = useApi<SnArticleDetail>(`/api/servicenow/articles/${id}`);
+  useTrySubject(a ? { articleId: a.id, title: a.title } : null);   // Try in chatbot checks answers against this article
   const queueUrl = `/api/chatbots/${bot}/servicenow/articles?status=queue&limit=500`;
   const queue = useApi<{ articles: SnArticle[] }>(fromTodo ? queueUrl : null);
   const flagList = useApi<string[]>(`/api/chatbots/${bot}/servicenow/flags`);
@@ -250,7 +251,6 @@ function Inner() {
           <p className="text-sm text-muted">{confirmText.body}</p>
         </Modal>
       )}
-      <TryChat bot={bot} articleId={a.id} title={a.title} />
     </Page>
   );
 }

@@ -7,7 +7,7 @@ import { api, useApi } from "@/lib/api";
 import { CB_HISTORY, CB_KIND, type CbArticle, type CbCategories, type CbEntryDetail } from "@/lib/cb";
 import { useBot } from "@/components/shell";
 import { Rich } from "@/components/rich";
-import { TryChat } from "@/components/try-chat";
+import { useTrySubject } from "@/components/try-chat";
 import { WordDiff } from "@/components/word-diff";
 import { Badge, Button, Card, ErrorNote, inputCls, Loading, Page, SnStateBadge, Tabs, useToast } from "@/components/ui";
 import { cn, dateTime } from "@/lib/utils";
@@ -39,6 +39,7 @@ function Entry({ id }: { id: string }) {
   const [find, setFind] = useState("");
   const found = useApi<CbArticle[]>(linking ? `/api/chatbots/${bot}/chatbot/articles?q=${encodeURIComponent(find)}` : null);
   const e = q.data;
+  useTrySubject(e ? { entryId: e.id, title: e.title } : null);   // Try in chatbot checks answers against this entry
 
   const act = async (action: "approve" | "reject") => {
     if (!e?.kind) return;
@@ -200,7 +201,6 @@ function Entry({ id }: { id: string }) {
           </div>
         </Card>
       </div>
-      <TryChat bot={bot} entryId={e.id} title={e.title} />
     </Page>
   );
 }

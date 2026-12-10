@@ -18,8 +18,8 @@ from sqlalchemy.orm import Session
 from . import ai, chatbot_kb as cb, servicenow as sn
 from .config import CHATBOT_API_URL
 from .db import get_db
-from .models import CbEntry, CbSource, Chatbot, SnArticle, User
-from .users import allowed_cats, current_user, fits
+from .models import CbEntry, CbSource, Chatbot, SnArticle, TryLog, User
+from .users import actor, allowed_cats, current_user, fits
 
 router = APIRouter(dependencies=[Depends(current_user)])
 KB_TEST_AGENT = "KB-Curation-Test/1.0"
@@ -213,9 +213,34 @@ def try_chatbot(key: str, b: TryIn, user: User = Depends(current_user), db: Sess
     if not CHATBOT_API_URL:
         raise HTTPException(503, "The chatbot's address isn't set up in KB Curation (CHATBOT_API_URL).")
     subject = None if s is None else sn.current_text(s) if isinstance(s, SnArticle) else (s.title or "", s.content or "")
-    key = bot.key
-    db.rollback()                                 # nothing to save: end the transaction so no connection is held while the chatbot answers
+    key, bot_id, who, uid = bot.key, bot.id, actor(user), user.id
+    db.rollback()                                 # end the transaction so no connection is held while the chatbot answers
     t = time.monotonic()
     answer = _ask_chatbot(key, b)
     seconds = round(time.monotonic() - t, 1)
-    return {"answer": answer, "seconds": seconds, "check": check_answer(subject, b.message, answer)}
+    check = check_answer(subject, b.message, answer)
+    log = TryLog(chatbot_id=bot_id, user_id=uid, actor=who, article_id=b.article_id if s is not None else None,
+                 entry_id=b.entry_id if s is not None else None, question=b.message, answer=answer,
+                 verdict=check["verdict"] if check else None, reason=check["reason"] if check else "", seconds=seconds)
+    db.add(log)
+    db.commit()
+    return {"answer": answer, "seconds": seconds, "check": check, "id": log.id}
+
+
+@router.get("/api/chatbots/{key}/try/history")
+def try_history(key: str, everyone: bool = False, article_id: int | None = None, limit: int = 50,
+                user: User = Depends(current_user), db: Session = Depends(get_db)):
+    """Questions asked with Try in chatbot, newest first: your own, or everyone's (for people with the whole KB)."""
+    bot, cats = _bot(db, key, user)
+    q = select(TryLog).where(TryLog.chatbot_id == bot.id)
+    if not everyone or cats is not None:
+        q = q.where(TryLog.user_id == user.id)
+    if article_id is not None:
+        q = q.where(TryLog.article_id == article_id)
+    rows = list(db.scalars(q.order_by(TryLog.id.desc()).limit(max(1, min(limit, 200)))))
+    titles = {a.id: a.title for a in db.scalars(select(SnArticle).where(SnArticle.id.in_({r.article_id for r in rows if r.article_id})))}
+    entries = {e.id: e.title for e in db.scalars(select(CbEntry).where(CbEntry.id.in_({r.entry_id for r in rows if r.entry_id})))}
+    return [{"id": r.id, "question": r.question, "answer": r.answer, "verdict": r.verdict, "reason": r.reason, "seconds": r.seconds,
+             "actor": r.actor, "mine": r.user_id == user.id, "created_at": r.created_at,
+             "article_id": r.article_id, "entry_id": r.entry_id,
+             "about": titles.get(r.article_id) if r.article_id else entries.get(r.entry_id) if r.entry_id else None} for r in rows]
