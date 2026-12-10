@@ -29,6 +29,8 @@ USER_AGENT = "TTU-KB-Curation/1.0 (internal knowledge base crawler)"
 # KB_DOC_URL_<CHATBOT KEY, upper case, - as _> = its SharePoint link (the same links the chatbot uses), e.g. KB_DOC_URL_K12.
 KB_DOC_WATCH_MINUTES = int(os.getenv("KB_DOC_WATCH_MINUTES", "15"))    # 0 = never check on a schedule
 CHATBOT_FEED_TOKEN = os.getenv("CHATBOT_FEED_TOKEN", "")               # the live chatbot reads the published chatbot KB with this; empty = feed off
+# The live chatbot's API, for "Try it in the chatbot" on article pages, e.g. https://host/chatbot-api. Empty = off.
+CHATBOT_API_URL = os.getenv("CHATBOT_API_URL", "").strip().rstrip("/")
 
 
 def kb_doc_url(bot_key: str) -> str:

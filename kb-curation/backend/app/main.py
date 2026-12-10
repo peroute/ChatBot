@@ -15,7 +15,7 @@ from pydantic import BaseModel
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.orm import Session
 
-from . import ai, categorize, cb_api, chatbot_kb, docgen, gdocs, pipeline, publish, review, scope, servicenow, sn_api, personal
+from . import ai, categorize, cb_api, chat_test, chatbot_kb, docgen, gdocs, pipeline, publish, review, scope, servicenow, sn_api, personal
 from .config import DATA_DIR, EXTRA_ORIGINS, WEB_ORIGIN
 from .crawler import canon
 from .db import Base, SessionLocal, engine, get_db
@@ -136,6 +136,7 @@ app.include_router(sn_api.public)   # ServiceNow: image files and the token-guar
 app.include_router(cb_api.feed)     # the live chatbot reads the published chatbot KB here, with its own token
 app.include_router(personal.router)  # Personal KB: each person's own files, notes and chat, private to them
 app.include_router(cb_api.router)   # Chatbot KB: the chatbot's own knowledge base, fed by published articles
+app.include_router(chat_test.router)  # "Try it in the chatbot": ask the live chatbot from an article page
 
 
 class LoginIn(BaseModel):

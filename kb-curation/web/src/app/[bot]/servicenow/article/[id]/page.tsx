@@ -7,6 +7,7 @@ import { api, useApi } from "@/lib/api";
 import type { SnArticle, SnArticleDetail } from "@/lib/sn";
 import { useBot } from "@/components/shell";
 import { Rich } from "@/components/rich";
+import { TryChat } from "@/components/try-chat";
 import { WordDiff } from "@/components/word-diff";
 import { Badge, Button, Card, ErrorNote, inputCls, Loading, Modal, Page, SnStateBadge, Tabs, useToast } from "@/components/ui";
 import { cn, dateTime, shortUrl } from "@/lib/utils";
@@ -249,6 +250,7 @@ function Inner() {
           <p className="text-sm text-muted">{confirmText.body}</p>
         </Modal>
       )}
+      <TryChat bot={bot} articleId={a.id} title={a.title} />
     </Page>
   );
 }

@@ -118,3 +118,11 @@ def clear_cache() -> int:
     if keys:
         return r.delete(*keys)
     return 0
+
+
+def clear_agent_cache(agent_id: str) -> int:
+    """Drop one agent's saved answers (after its knowledge base is reloaded)."""
+    keys = list(r.scan_iter(f"cache:{agent_id}:query:*"))
+    if keys:
+        return r.delete(*keys)
+    return 0
