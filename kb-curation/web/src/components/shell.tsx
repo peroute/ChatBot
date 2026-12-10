@@ -6,6 +6,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { api, useApi } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { Button, inputCls, Label, Modal, useToast } from "./ui";
+import { TryChat } from "./try-chat";
 
 type Bot = { key: string; name: string; description: string; waiting: number; sn_waiting?: number; cb_waiting?: number; sn_unreleased?: number; cb_unpublished?: number; direct_feed?: boolean; whole?: boolean };
 
@@ -183,6 +184,8 @@ export function Shell({ children }: { children: ReactNode }) {
       </aside>
 
       <main className="scroll-thin min-w-0 flex-1 overflow-y-auto">{children}</main>
+      {/* the whole-KB test chat; article and entry pages show their own, which also checks the answer against the page */}
+      {!/\/(servicenow\/article|chatbot\/entry)\/\d+$/.test(path) && <TryChat bot={bot} />}
 
       {adding && <NewBot onClose={() => setAdding(false)} onDone={(k) => { setAdding(false); reload(); router.push(`/${k}/servicenow`); toast("Knowledge base created."); }} />}
     </div>

@@ -91,6 +91,7 @@ export function TryChat({ bot, articleId, entryId, title }: { bot: string; artic
         {msgs.length === 0 && (
           <div className="space-y-2 text-muted">
             <p>Ask what a student would ask. The question goes to the real chatbot, so you see exactly what it answers today.</p>
+            {articleId == null && entryId == null && <p>Asking about one article? Open it and use this button there: it also tells you whether the answer came from that article.</p>}
             {suggestion && <button onClick={() => ask(suggestion)} className="rounded-full border border-line px-3 py-1 text-left text-xs text-ink hover:bg-subtle">{suggestion}</button>}
           </div>
         )}
