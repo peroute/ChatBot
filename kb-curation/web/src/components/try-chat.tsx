@@ -22,6 +22,11 @@ const CHECK: Record<string, { label: string; cls: string }> = {
 };
 const DOT: Record<string, string> = { current: "bg-emerald-500", in: "bg-emerald-500", waiting: "bg-amber-500", loading: "bg-blue-500", changed: "bg-amber-500",
   off: "bg-neutral-400", unknown: "bg-neutral-400", out: "bg-orange-500", internal: "bg-neutral-400" };
+/** Chatbot answers use **bold**, which the article renderer doesn't: a line that is all bold becomes a heading, other ** go. */
+const plain = (t: string) => t.split("\n").map((ln) => {
+  const m = ln.trim().match(/^\*\*([^*]+?)\*\*:?$/);
+  return m ? `### ${m[1]}` : ln.replace(/\*\*/g, "");
+}).join("\n");
 const clock = (iso: string) => new Date(iso).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
 
 /** A small chat with the live chatbot, docked at the bottom right of an article page: ask what a student would ask,
@@ -35,7 +40,8 @@ export function TryChat({ bot, articleId, entryId, title }: { bot: string; artic
   const [busy, setBusy] = useState(false);
   const [session, setSession] = useState(() => `kb-curation-test-${crypto.randomUUID()}`);
   const end = useRef<HTMLDivElement>(null);
-  useEffect(() => end.current?.scrollIntoView({ block: "end" }), [msgs, busy]);
+  // braces: newer browsers return a Promise from scrollIntoView, and an effect may only return a clean-up function
+  useEffect(() => { end.current?.scrollIntoView({ block: "end" }); }, [msgs, busy]);
 
   async function ask(message: string) {
     message = message.trim();
@@ -93,7 +99,7 @@ export function TryChat({ bot, articleId, entryId, title }: { bot: string; artic
           : (
             <div key={i} className="space-y-1.5">
               <div className={cn("max-w-[95%] rounded-2xl rounded-bl-md px-3 py-2", m.error ? "bg-orange-50 text-orange-900" : "bg-subtle")}>
-                {m.error ? m.content : <Rich content={m.content} />}
+                {m.error ? m.content : <Rich content={plain(m.content)} />}
               </div>
               {m.check && (
                 <div className={cn("rounded-lg border px-2.5 py-1.5 text-xs", CHECK[m.check.verdict].cls)}>
