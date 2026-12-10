@@ -584,6 +584,16 @@ def _record_kb_update(agent_id: str) -> None:
     _save_kb_updates(_kb_last_updated)
 
 
+def _clear_answer_cache(agent_id: str) -> None:
+    """A new knowledge base makes saved answers stale: drop this agent's, so the next question is answered fresh."""
+    try:
+        from cache import clear_agent_cache
+        n = clear_agent_cache(agent_id)
+        logger.info(f"KB watcher [{agent_id}]: cleared {n} cached answers")
+    except Exception as e:
+        logger.warning(f"KB watcher [{agent_id}]: could not clear cached answers ({e})")
+
+
 _kb_hashes: dict[str, str] = _load_kb_hashes()
 _kb_last_updated: dict[str, str] = _load_kb_updates()
 
@@ -691,38 +701,47 @@ KB_CURATION_VERIFY_TLS = os.getenv("KB_CURATION_VERIFY_TLS", "true").strip().low
 _KBC = "kbc:"   # prefix of a stored hash that came from KB Curation, so changing source always re-ingests
 
 
-def _kb_curation_feed(agent_id: str) -> tuple[bool | None, bytes, str]:
-    """(on, document bytes, file name). on is None when KB Curation could not be asked: the caller then keeps
+# What each agent's watcher last saw, for KB Curation's "when will the chatbot have it" line (GET /agents):
+# the KB Curation version it has loaded, when it last checked, and whether it is loading one now.
+_kb_feed_version: dict[str, int | None] = {}
+_kb_checked_at: dict[str, str] = {}
+_kb_loading: set[str] = set()
+_kb_scheduler = None
+
+
+def _kb_curation_feed(agent_id: str) -> tuple[bool | None, bytes, str, int | None]:
+    """(on, document bytes, file name, version). on is None when KB Curation could not be asked: the caller then keeps
     whatever is indexed now instead of flipping source on a network blip."""
     if not (KB_CURATION_URL and KB_CURATION_FEED_TOKEN):
-        return False, b"", ""
+        return False, b"", "", None
     import requests
     headers = {"X-Feed-Token": KB_CURATION_FEED_TOKEN}
     try:
         st = requests.get(f"{KB_CURATION_URL}/api/chatbot-feed/{agent_id}", headers=headers, timeout=30, verify=KB_CURATION_VERIFY_TLS)
         if st.status_code == 404:
-            return False, b"", ""          # KB Curation has no chatbot by this name
+            return False, b"", "", None    # KB Curation has no chatbot by this name
         st.raise_for_status()
         info = st.json()
         if not info.get("enabled"):
-            return False, b"", ""
+            return False, b"", "", None
         doc = requests.get(f"{KB_CURATION_URL}/api/chatbot-feed/{agent_id}/document", headers=headers, timeout=120, verify=KB_CURATION_VERIFY_TLS)
         doc.raise_for_status()
         if doc.content[:2] != b"PK":
             raise ValueError("KB Curation did not return a Word document")
         logger.info(f"KB watcher [{agent_id}]: KB Curation switch is on (version {info.get('version')}, {info.get('entries')} entries)")
-        return True, doc.content, info.get("filename") or "document.docx"
+        return True, doc.content, info.get("filename") or "document.docx", info.get("version")
     except Exception as e:
         logger.error(f"KB watcher [{agent_id}]: KB Curation could not be reached ({e}); keeping the current index")
-        return None, b"", ""
+        return None, b"", "", None
 
 
 async def _check_agent(agent_id: str, cfg: dict) -> None:
     url = cfg.get("kb_url", "")
     # network calls run in a worker thread, so a slow KB Curation or SharePoint never holds up people chatting
-    on, fed, fed_name = await asyncio.to_thread(_kb_curation_feed, agent_id)
+    on, fed, fed_name, fed_version = await asyncio.to_thread(_kb_curation_feed, agent_id)
     if on is None:
         return
+    _kb_checked_at[agent_id] = datetime.now(timezone.utc).isoformat()
     if not on and not url:
         return
     try:
@@ -734,14 +753,21 @@ async def _check_agent(agent_id: str, cfg: dict) -> None:
             data, filename = await asyncio.to_thread(download_sharepoint, url)
             current_hash = hashlib.md5(data).hexdigest()
         if _kb_hashes.get(agent_id) == current_hash:
+            _kb_feed_version[agent_id] = fed_version if on else None
             logger.info(f"KB watcher [{agent_id}]: no change.")
             return
         logger.info(f"KB watcher [{agent_id}]: change detected in {filename}, re-ingesting...")
         # In a worker thread: indexing a large KB takes a minute or more and must not hold up people chatting.
-        count = await asyncio.to_thread(run_ingestion_from_bytes, data, filename, cfg["collection"], True)
+        _kb_loading.add(agent_id)
+        try:
+            count = await asyncio.to_thread(run_ingestion_from_bytes, data, filename, cfg["collection"], True)
+        finally:
+            _kb_loading.discard(agent_id)
         _topic_menu_cache.pop(agent_id, None)
         _topic_detail_cache.pop(agent_id, None)
         _full_kb_cache.pop(agent_id, None)
+        _clear_answer_cache(agent_id)
+        _kb_feed_version[agent_id] = fed_version if on else None
         _kb_hashes[agent_id] = current_hash
         _save_kb_hashes(_kb_hashes)
         _record_kb_update(agent_id)
@@ -761,7 +787,8 @@ async def lifespan(app: FastAPI):
     if KB_CURATION_URL and KB_CURATION_FEED_TOKEN:          # agents fed by KB Curation need the poll too, with or without a document
         active = list(AGENTS)
     if active:
-        scheduler = AsyncIOScheduler()
+        global _kb_scheduler
+        scheduler = _kb_scheduler = AsyncIOScheduler()
         # The first check runs right away but no longer holds up the start: the chatbot answers from what is
         # already indexed while a changed document is read. One check at a time (the scheduler's default).
         scheduler.add_job(_check_all_agents, "interval", minutes=KB_POLL_MINUTES, next_run_time=datetime.now(timezone.utc))
@@ -1528,9 +1555,24 @@ def list_agents():
             "display_name": v["display_name"],
             "description": v["description"],
             "kb_last_updated": _kb_last_updated.get(k),
+            # for KB Curation's "when will the chatbot have it": the KB Curation version loaded (None: not fed
+            # from KB Curation, or not checked since the chatbot started), the last and next check, and the interval
+            "kb_version": _kb_feed_version.get(k),
+            "kb_checked_at": _kb_checked_at.get(k),
+            "kb_next_check_at": _next_kb_check(),
+            "kb_poll_minutes": KB_POLL_MINUTES,
+            "kb_loading": k in _kb_loading,
         }
         for k, v in AGENTS.items()
     ]
+
+
+def _next_kb_check() -> str | None:
+    try:
+        job = _kb_scheduler.get_jobs()[0] if _kb_scheduler else None
+        return job.next_run_time.isoformat() if job and job.next_run_time else None
+    except Exception:
+        return None
 
 
 # ── Ingest (URL trigger) ───────────────────────────────────────────────────────
@@ -1550,6 +1592,7 @@ def _run_ingest_job(agent_id: str, url: str) -> None:
         _topic_menu_cache.pop(agent_id, None)
         _topic_detail_cache.pop(agent_id, None)
         _full_kb_cache.pop(agent_id, None)
+        _clear_answer_cache(agent_id)
         _record_kb_update(agent_id)
         _ingest_status = {"state": "done", "detail": f"[{agent_id}] Indexed {count} chunks from {filename}"}
     except Exception as e:

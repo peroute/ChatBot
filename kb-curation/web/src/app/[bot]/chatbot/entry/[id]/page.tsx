@@ -7,6 +7,7 @@ import { api, useApi } from "@/lib/api";
 import { CB_HISTORY, CB_KIND, type CbArticle, type CbCategories, type CbEntryDetail } from "@/lib/cb";
 import { useBot } from "@/components/shell";
 import { Rich } from "@/components/rich";
+import { TryChat } from "@/components/try-chat";
 import { WordDiff } from "@/components/word-diff";
 import { Badge, Button, Card, ErrorNote, inputCls, Loading, Page, SnStateBadge, Tabs, useToast } from "@/components/ui";
 import { cn, dateTime } from "@/lib/utils";
@@ -199,6 +200,7 @@ function Entry({ id }: { id: string }) {
           </div>
         </Card>
       </div>
+      <TryChat bot={bot} entryId={e.id} title={e.title} />
     </Page>
   );
 }
