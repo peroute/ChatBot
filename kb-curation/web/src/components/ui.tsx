@@ -151,6 +151,28 @@ export function Tabs<T extends string>({ value, onChange, items, className }: { 
 export const inputCls = "h-9 w-full rounded-[10px] border border-line bg-white px-3 text-sm outline-none placeholder:text-neutral-400 focus:border-neutral-400 focus:ring-2 focus:ring-neutral-100";
 export const Label = ({ children }: { children: ReactNode }) => <label className="mb-1.5 block text-[13px] font-medium text-neutral-700">{children}</label>;
 
+const AVATAR = ["bg-violet-600", "bg-cyan-600", "bg-amber-600", "bg-green-600", "bg-slate-500"];
+/** A person's initial in a colored circle; the color follows their id, so it stays the same everywhere. */
+export function Avatar({ id, name, className }: { id: number; name: string; className?: string }) {
+  return <span className={cn("grid size-8 shrink-0 place-items-center rounded-full text-xs font-semibold text-white", AVATAR[id % AVATAR.length], className)} aria-hidden>{name.charAt(0).toUpperCase()}</span>;
+}
+
+/** An on/off switch with its label, and a line under it when given. Clicking the label flips it too. */
+export function Switch({ on, onChange, label, hint, disabled }: { on: boolean; onChange: (on: boolean) => void; label: ReactNode; hint?: ReactNode; disabled?: boolean }) {
+  return (
+    <label className={cn("flex items-start gap-3", disabled ? "cursor-not-allowed opacity-50" : "cursor-pointer")}>
+      <button type="button" role="switch" aria-checked={on} disabled={disabled} onClick={() => onChange(!on)}
+        className={cn("relative mt-0.5 h-5 w-9 shrink-0 rounded-full transition-colors", on ? "bg-ink" : "bg-neutral-300")}>
+        <span className={cn("absolute top-0.5 size-4 rounded-full bg-white shadow transition-all", on ? "left-[18px]" : "left-0.5")} />
+      </button>
+      <span className="min-w-0">
+        <span className="block text-[13px] font-medium">{label}</span>
+        {hint && <span className="block text-xs text-muted">{hint}</span>}
+      </span>
+    </label>
+  );
+}
+
 // ── Modal and drawer ─────────────────────────────────────────────────────────
 function useEscape(onClose: () => void) {
   useEffect(() => {

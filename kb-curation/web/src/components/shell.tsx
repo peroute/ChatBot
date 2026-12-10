@@ -65,7 +65,7 @@ export function Shell({ children }: { children: ReactNode }) {
   const [adding, setAdding] = useState(false);
   const [meOpen, setMeOpen] = useState(false);
   const meMenu = useRef<HTMLDivElement>(null);
-  const { data: me } = useApi<{ name: string; is_admin: boolean }>("/api/me");
+  const { data: me } = useApi<{ name: string; is_admin: boolean; personal_kb: boolean; pk_only: boolean }>("/api/me");
   const menu = useRef<HTMLDivElement>(null);
   const current = bots?.find((b) => b.key === bot);
 
@@ -154,9 +154,11 @@ export function Shell({ children }: { children: ReactNode }) {
           )}
         </nav>
 
-        <Link href="/personal" className={cn("mx-3 mb-0.5 flex h-8 items-center gap-2.5 rounded-lg px-2.5 text-[13px] font-medium", NAV_OFF)}>
-          <Lock className="size-4" strokeWidth={1.8} /> Personal KB
-        </Link>
+        {me?.personal_kb && (
+          <Link href="/personal" className={cn("mx-3 mb-0.5 flex h-8 items-center gap-2.5 rounded-lg px-2.5 text-[13px] font-medium", NAV_OFF)}>
+            <Lock className="size-4" strokeWidth={1.8} /> Personal KB
+          </Link>
+        )}
         <Link href={`/${bot}/servicenow/how-it-works`} className={cn("mx-3 mb-2 flex h-8 items-center gap-2.5 rounded-lg px-2.5 text-[13px] font-medium", path.endsWith("/how-it-works") ? NAV_ON : NAV_OFF)}>
           <Info className="size-4" strokeWidth={1.8} /> How it works
         </Link>

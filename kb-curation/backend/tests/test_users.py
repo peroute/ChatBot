@@ -17,3 +17,55 @@ def test_same_password_gives_different_hashes() -> None:
 def test_malformed_stored_hash_is_false_not_a_crash() -> None:
     assert verify_password("x", "garbage") is False
     assert verify_password("x", "scrypt$zz$zz") is False
+
+
+from conftest import needs_db  # noqa: E402
+
+
+@needs_db
+def test_personal_kb_switches_and_password_reset(env) -> None:
+    from fastapi.testclient import TestClient
+    from sqlalchemy import select
+
+    from app.db import get_db
+    from app.main import app
+    from app.models import LoginSession, User, now
+    from app.users import current_user
+
+    s = env[0]
+    ada = User(name="Ada", password_hash=hash_password("adminpass1"), is_admin=True)
+    s.add(ada)
+    s.commit()
+    who = {"u": ada}
+    app.dependency_overrides[get_db] = lambda: s
+    app.dependency_overrides[current_user] = lambda: who["u"]
+    c = TestClient(app)
+    try:
+        r = c.post("/api/admin/users", json={"name": "Kim", "password": "startpass1", "personal_kb": False})
+        assert r.status_code == 200 and r.json()["personal_kb"] is False and r.json()["pk_can_create"] is True
+        kid = r.json()["id"]
+        r = c.patch(f"/api/admin/users/{kid}", json={"pk_can_create": False})
+        assert r.json()["pk_can_create"] is False and r.json()["personal_kb"] is False
+        kim = s.get(User, kid)
+        s.add(LoginSession(token_hash="k" * 64, user_id=kid, expires_at=now()))
+        s.commit()
+        assert c.patch(f"/api/admin/users/{kid}", json={"password": "short"}).status_code == 400
+        assert verify_password("startpass1", kim.password_hash)                # nothing changed
+        assert c.patch(f"/api/admin/users/{kid}", json={"password": "longenough1"}).status_code == 200
+        s.refresh(kim)
+        assert verify_password("longenough1", kim.password_hash)
+        assert list(s.scalars(select(LoginSession).where(LoginSession.user_id == kid))) == []   # signed out everywhere
+        assert c.patch(f"/api/admin/users/{ada.id}", json={"password": "longenough1"}).status_code == 400
+
+        me = c.get("/api/me").json()                                           # an admin: both on, not Personal-KB-only
+        assert me["is_admin"] and me["personal_kb"] is True and me["pk_can_create"] is True and me["pk_only"] is False
+        lee = User(name="Lee", password_hash="x")
+        s.add(lee)
+        s.commit()
+        who["u"] = lee                                                         # no curation access: Personal KB only
+        assert c.get("/api/me").json()["pk_only"] is True
+        who["u"] = kim                                                         # Personal KB off: not Personal-KB-only either
+        me = c.get("/api/me").json()
+        assert me["personal_kb"] is False and me["pk_can_create"] is False and me["pk_only"] is False
+    finally:
+        app.dependency_overrides.clear()
