@@ -1,9 +1,9 @@
 "use client";
-import { ArrowLeft, Loader2, MessageSquarePlus, Send, Trash2, Users } from "lucide-react";
+import { ArrowLeft, Briefcase, Check, ChevronDown, Loader2, MessageSquarePlus, Send, Trash2, UserRound, Users } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { api, useApi } from "@/lib/api";
-import { Button, ErrorNote, inputCls, Loading, Modal, ToastProvider, useToast } from "@/components/ui";
+import { Avatar, Button, ErrorNote, Loading, Modal, ToastProvider, useToast } from "@/components/ui";
 import { ago, cn } from "@/lib/utils";
 import { Answer, type Cite } from "../answer";
 import { Bar, PK_OFF, type Me } from "../bar";
@@ -19,6 +19,7 @@ type Msg = { id: number; role: "user" | "assistant"; content: string; citations:
 const T = "/api/personal/team";
 const NOT_TEAM = "Team KB is for the dev team.";
 const GROUPS = [["everyone", "Everyone"], ["manager", "Managers"], ["member", "Team members"]] as const;
+const GROUP_ICON = { everyone: Users, manager: Briefcase, member: UserRound };
 const ROLE = { member: "team member", manager: "manager" };
 
 export default function TeamPage() {
@@ -103,6 +104,9 @@ function Team() {
 
           <section className="flex min-h-0 flex-col overflow-hidden rounded-2xl border border-line bg-white">
             <div className="flex flex-wrap items-center gap-3 border-b border-line px-5 py-3">
+              <span className="text-[13px] text-muted">Ask about</span>
+              <AboutPicker value={about} people={people.data} meId={me.data?.id} disabled={chat !== null || asking} onChange={setAbout} />
+              {/* Replaced by AboutPicker (the plain dropdown):
               <label htmlFor="about" className="text-[13px] text-muted">Ask about</label>
               <select id="about" className={cn(inputCls, "w-64 font-medium")} value={about} disabled={chat !== null || asking} onChange={(e) => setAbout(e.target.value)}
                 title={chat ? "A chat stays about who it was started about. Start a new chat to ask about someone else." : undefined}>
@@ -111,6 +115,7 @@ function Team() {
                   {people.data.map((p) => <option key={p.id} value={`user:${p.id}`}>{p.name}{p.id === me.data?.id ? " (you)" : ""} · {ROLE[p.team_role]}</option>)}
                 </optgroup>
               </select>
+              */}
               {chat && <button className="text-xs font-medium underline" onClick={newChat}>New chat to change</button>}
               <span className="ml-auto text-xs text-muted">
                 {scope.error ? scope.error : scope.data ? `Searching ${scope.data.projects} ${scope.data.projects === 1 ? "project" : "projects"} · ${scope.data.files} ${scope.data.files === 1 ? "file" : "files"}` : ""}
@@ -164,6 +169,64 @@ function Team() {
           <p className="whitespace-pre-wrap rounded-xl bg-subtle px-3 py-2.5 text-sm leading-relaxed">{cite.snippet}</p>
           <p className="mt-2 text-xs text-muted">Only the passage is shown here. Ask {cite.by} for the whole file.</p>
         </Modal>
+      )}
+    </div>
+  );
+}
+
+/** "Ask about": groups with how many people they cover, then each person with their avatar and role. Closes on a pick,
+    a click outside, or Escape. Locked while a chat is open: a chat stays about who it was started about. */
+function AboutPicker({ value, people, meId, disabled, onChange }: { value: string; people: Person[]; meId?: number; disabled: boolean; onChange: (v: string) => void }) {
+  const [open, setOpen] = useState(false);
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const out = (e: MouseEvent) => { if (box.current && !box.current.contains(e.target as Node)) setOpen(false); };
+    const esc = (e: KeyboardEvent) => { if (e.key === "Escape") setOpen(false); };
+    window.addEventListener("mousedown", out);
+    window.addEventListener("keydown", esc);
+    return () => { window.removeEventListener("mousedown", out); window.removeEventListener("keydown", esc); };
+  }, [open]);
+  const count = { everyone: people.length, manager: people.filter((p) => p.team_role === "manager").length, member: people.filter((p) => p.team_role === "member").length };
+  const person = people.find((p) => `user:${p.id}` === value);
+  const group = GROUPS.find(([v]) => v === value);
+  const pick = (v: string) => { onChange(v); setOpen(false); };
+  const row = (on: boolean) => cn("flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-[13px] hover:bg-neutral-100", on && "bg-neutral-100 font-medium");
+  const Icon = group ? GROUP_ICON[group[0]] : Users;
+  return (
+    <div ref={box} className="relative">
+      <button type="button" disabled={disabled} onClick={() => setOpen((o) => !o)} aria-haspopup="true" aria-expanded={open}
+        title={disabled ? "A chat stays about who it was started about. Start a new chat to ask about someone else." : undefined}
+        className="flex h-9 w-72 items-center gap-2.5 rounded-[10px] border border-line bg-white px-2.5 text-left text-sm hover:border-neutral-300 disabled:cursor-not-allowed disabled:opacity-60">
+        {person ? <Avatar id={person.id} name={person.name} className="size-6 text-[10px]" /> : <span className="flex size-6 items-center justify-center rounded-full bg-neutral-100"><Icon className="size-3.5" /></span>}
+        <span className="min-w-0 flex-1 truncate font-medium">{person ? `${person.name}${person.id === meId ? " (you)" : ""}` : group?.[1] ?? "Someone who left"}</span>
+        {person && <span className="text-xs text-muted">{ROLE[person.team_role]}</span>}
+        <ChevronDown className={cn("size-4 text-muted transition-transform", open && "rotate-180")} />
+      </button>
+      {open && (
+        <div className="rise absolute left-0 top-full z-30 mt-1 max-h-96 w-80 overflow-y-auto rounded-xl border border-line bg-white p-1 shadow-lg">
+          {GROUPS.map(([v, label]) => {
+            const G = GROUP_ICON[v];
+            return (
+              <button key={v} type="button" onClick={() => pick(v)} className={row(value === v)}>
+                <span className="flex size-6 items-center justify-center rounded-full bg-neutral-100"><G className="size-3.5" /></span>
+                <span className="flex-1">{label}</span>
+                <span className="text-xs tabular-nums text-muted">{count[v]} {count[v] === 1 ? "person" : "people"}</span>
+                {value === v ? <Check className="size-3.5" /> : <span className="size-3.5" />}
+              </button>
+            );
+          })}
+          <div className="my-1 border-t border-line" />
+          <p className="px-2.5 pb-1 pt-0.5 text-[11px] font-semibold uppercase tracking-wide text-muted">People</p>
+          {people.map((p) => (
+            <button key={p.id} type="button" onClick={() => pick(`user:${p.id}`)} className={row(value === `user:${p.id}`)}>
+              <Avatar id={p.id} name={p.name} className="size-6 text-[10px]" />
+              <span className="min-w-0 flex-1 truncate">{p.name}{p.id === meId && <span className="text-muted"> (you)</span>}</span>
+              <span className="text-xs text-muted">{ROLE[p.team_role]}</span>
+              {value === `user:${p.id}` ? <Check className="size-3.5" /> : <span className="size-3.5" />}
+            </button>
+          ))}
+        </div>
       )}
     </div>
   );
