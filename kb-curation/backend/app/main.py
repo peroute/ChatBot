@@ -15,7 +15,7 @@ from pydantic import BaseModel
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.orm import Session
 
-from . import ai, categorize, cb_api, chat_test, chatbot_kb, docgen, gdocs, pipeline, publish, review, scope, servicenow, sn_api, personal
+from . import ai, categorize, cb_api, chat_test, support, chatbot_kb, docgen, gdocs, pipeline, publish, review, scope, servicenow, sn_api, personal
 from .config import DATA_DIR, EXTRA_ORIGINS, WEB_ORIGIN
 from .crawler import canon
 from .db import Base, SessionLocal, engine, get_db
@@ -81,6 +81,8 @@ async def lifespan(_: FastAPI):
     Base.metadata.create_all(engine)
     with engine.begin() as con:            # additive changes for databases created by an earlier version
         con.exec_driver_sql("ALTER TABLE sources ADD COLUMN IF NOT EXISTS exclude JSONB DEFAULT '[]'::jsonb")
+        con.exec_driver_sql("ALTER TABLE chatbots ADD COLUMN IF NOT EXISTS support_on BOOLEAN DEFAULT FALSE")
+        con.exec_driver_sql("ALTER TABLE sn_articles ADD COLUMN IF NOT EXISTS support_shown BOOLEAN DEFAULT FALSE")
         con.exec_driver_sql("ALTER TABLE pages ADD COLUMN IF NOT EXISTS found_via VARCHAR(10) DEFAULT 'link'")
         con.exec_driver_sql("ALTER TABLE pages ADD COLUMN IF NOT EXISTS verdict VARCHAR(8)")
         con.exec_driver_sql("ALTER TABLE pages ADD COLUMN IF NOT EXISTS checks JSONB DEFAULT '[]'::jsonb")
@@ -137,6 +139,8 @@ app.include_router(cb_api.feed)     # the live chatbot reads the published chatb
 app.include_router(personal.router)  # Personal KB: each person's own files, notes and chat, private to them
 app.include_router(cb_api.router)   # Chatbot KB: the chatbot's own knowledge base, fed by published articles
 app.include_router(chat_test.router)  # "Try it in the chatbot": ask the live chatbot from an article page
+app.include_router(support.public)    # the public support site: no sign-in
+app.include_router(support.router)    # the SMEs' Feedback inbox for it
 
 
 class LoginIn(BaseModel):
@@ -305,7 +309,9 @@ def chatbots(user: User = Depends(current_user), db: Session = Depends(get_db)):
                     "cb_waiting": chatbot_kb.waiting(db, b.id) if cats is None and not b.direct_feed else 0,
                     # the two "saved but not sent out yet" buckets, for the menu badges
                     "sn_unreleased": servicenow.unreleased(db, b) if user.is_admin else 0,
-                    "cb_unpublished": chatbot_kb.unpublished(db, b) if cats is None and not b.direct_feed else 0})
+                    "cb_unpublished": chatbot_kb.unpublished(db, b) if cats is None and not b.direct_feed else 0,
+                    # the public support site: on or off, and what visitors sent that is still open
+                    "support_on": bool(b.support_on), "fb_open": support.open_count(db, b, cats)})
     return out
 
 

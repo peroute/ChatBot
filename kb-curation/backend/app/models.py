@@ -35,6 +35,7 @@ class Chatbot(Base):
     # The live chatbot answers straight from the latest release: every published article that isn't Internal only.
     # No separate chatbot KB, no Chatbot review (see chatbot_kb.direct_items).
     direct_feed: Mapped[bool] = mapped_column(Boolean, default=False)
+    support_on: Mapped[bool] = mapped_column(Boolean, default=False)  # the public support site is open (an admin turns it on)
     created_at: Mapped[datetime] = mapped_column(TS, default=now)
 
 
@@ -308,6 +309,7 @@ class SnArticle(Base):
     p_event_id: Mapped[int | None] = mapped_column(Integer)
     p_edited: Mapped[bool] = mapped_column(Boolean, default=False)
     p_stage: Mapped[str | None] = mapped_column(String(10))         # draft|review: stage of a pending change on a published article
+    support_shown: Mapped[bool] = mapped_column(Boolean, default=False)   # an SME ticked "Show on support site"
     app_changed: Mapped[bool] = mapped_column(Boolean, default=False)   # a person changed text, flags or state in the app since it came from ServiceNow
     reviewer: Mapped[str | None] = mapped_column(String(80))
     reviewed_at: Mapped[datetime | None] = mapped_column(TS)
@@ -572,3 +574,52 @@ class TryLog(Base):
     reason: Mapped[str] = mapped_column(Text, default="")
     seconds: Mapped[float | None] = mapped_column(Float)
     created_at: Mapped[datetime] = mapped_column(TS, default=now, index=True)
+
+
+# ── Public support site: what visitors send about the published articles, and the SMEs' answers ──
+
+class SpFeedback(Base):
+    """Something a visitor sent from the support site. kind: comment (public, on an article), feedback ("not helpful" with
+    a reason, only SMEs see it) or request (the help form; the visitor follows it on a private status page)."""
+    __tablename__ = "sp_feedback"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    chatbot_id: Mapped[int] = mapped_column(ForeignKey("chatbots.id", ondelete="CASCADE"), index=True)
+    article_id: Mapped[int | None] = mapped_column(ForeignKey("sn_articles.id", ondelete="SET NULL"), index=True)
+    kind: Mapped[str] = mapped_column(String(10), index=True)
+    status: Mapped[str] = mapped_column(String(10), default="open", index=True)   # open | addressed
+    hidden: Mapped[bool] = mapped_column(Boolean, default=False)                  # taken off the public page by an SME
+    name: Mapped[str] = mapped_column(String(80))
+    email: Mapped[str] = mapped_column(String(160))                               # never shown on the public site
+    phone: Mapped[str] = mapped_column(String(40), default="")
+    topic: Mapped[str] = mapped_column(String(80), default="")                    # request: the category picked; feedback: the reason
+    subject: Mapped[str] = mapped_column(String(200), default="")
+    body: Mapped[str] = mapped_column(Text, default="")
+    token: Mapped[str] = mapped_column(String(48), unique=True)                   # the visitor's private link to follow it
+    ref: Mapped[str] = mapped_column(String(16), default="")                      # the reference shown to the visitor, e.g. K12-00042
+    visitor: Mapped[str] = mapped_column(String(64), default="")                  # hashed address, for rate limits
+    seen: Mapped[bool] = mapped_column(Boolean, default=False)                    # an SME opened it
+    addressed_by: Mapped[str | None] = mapped_column(String(80))
+    addressed_at: Mapped[datetime | None] = mapped_column(TS)
+    created_at: Mapped[datetime] = mapped_column(TS, default=now, index=True)
+    updated_at: Mapped[datetime] = mapped_column(TS, default=now, onupdate=now)
+
+
+class SpReply(Base):
+    """An SME's answer to a comment or request (shown to the visitor), or a note only SMEs see (public False)."""
+    __tablename__ = "sp_replies"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    feedback_id: Mapped[int] = mapped_column(ForeignKey("sp_feedback.id", ondelete="CASCADE"), index=True)
+    author: Mapped[str] = mapped_column(String(80))
+    body: Mapped[str] = mapped_column(Text)
+    public: Mapped[bool] = mapped_column(Boolean, default=True)
+    from_visitor: Mapped[bool] = mapped_column(Boolean, default=False)   # a follow-up the visitor added on their status page
+    created_at: Mapped[datetime] = mapped_column(TS, default=now)
+
+
+class SpStat(Base):
+    """Views and Helpful yes / no of one article on the support site."""
+    __tablename__ = "sp_stats"
+    article_id: Mapped[int] = mapped_column(ForeignKey("sn_articles.id", ondelete="CASCADE"), primary_key=True)
+    views: Mapped[int] = mapped_column(Integer, default=0)
+    helpful: Mapped[int] = mapped_column(Integer, default=0)
+    not_helpful: Mapped[int] = mapped_column(Integer, default=0)
