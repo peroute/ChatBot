@@ -41,5 +41,5 @@ export const CB_HISTORY: Record<string, string> = {
   approved_remove: "Removed from the chatbot KB", rejected_update: "Update turned down", rejected_new: "Not added", kept: "Kept; no longer follows the article",
   edited: "Proposed text edited", moved: "Moved to another category", relinked: "Linked article changed", withdrawn: "Proposal withdrawn (article retired)",
   removal_withdrawn: "Removal withdrawn (article published again)", edited_live: "Text edited", doc_update: "Updated from the chatbot document",
-  doc_added: "Added from the chatbot document", doc_removed: "Removed (no longer in the chatbot document)", doc_restored: "Back in the chatbot document",
+  doc_added: "Added from the chatbot document", doc_removed: "Removed (no longer in the chatbot document)", doc_restored: "Back in the chatbot document", formatted: "Formatting tidied by KB Curation (same words)",
 };

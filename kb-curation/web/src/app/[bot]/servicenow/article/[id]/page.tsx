@@ -32,7 +32,7 @@ const SAID: Record<string, string> = {
   created: "Created", edited: "Edited", flags_changed: "Flags changed", proposed_new: "Suggested by the AI",
   ai_update: "Update suggested by the AI", ai_remove: "Retirement suggested by the AI", published: "Published",
   sent_back: "Sent back to draft", sent_for_review: "Sent for review", discarded: "Draft discarded", kept_published: "Kept published",
-  retired: "Retired", restored: "Restored as a draft", suggested_retire: "Retirement suggested",
+  retired: "Retired", restored: "Restored as a draft", suggested_retire: "Retirement suggested", formatted: "Formatting tidied by KB Curation (same words)",
 };
 
 export default function SnArticlePage() {

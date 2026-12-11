@@ -438,9 +438,13 @@ def edit_proposal(db: Session, e: CbEntry, title: str, content: str, actor: str)
         raise CbError("Only a proposed update or new entry can be edited.")
     if not content.strip():
         raise CbError("The entry needs some text.")
-    e.p_title, e.p_content, e.p_edited = title.strip() or e.p_title, content.strip(), True
+    from . import kb_format
+    before = e.p_content
+    e.p_title, e.p_content, e.p_edited = title.strip() or e.p_title, kb_format.relink(kb_format.tidy(content), before), True
     log(db, e, "edited", actor)
     db.commit()
+    if e.p_content != before:
+        kb_format.later("cb", e.id, e.p_content, before)
 
 
 def edit_entry(db: Session, e: CbEntry, title: str, content: str, actor: str) -> None:
@@ -448,7 +452,8 @@ def edit_entry(db: Session, e: CbEntry, title: str, content: str, actor: str) ->
     yet" until the next chatbot KB version."""
     if e.status != "live":
         raise CbError("Only an entry that is in the chatbot KB can be edited.")
-    title, content = (title.strip() or e.title or "Untitled"), content.strip()
+    from . import kb_format
+    title, content = (title.strip() or e.title or "Untitled"), kb_format.relink(kb_format.tidy(content), e.content)
     if not content:
         raise CbError("The entry needs some text.")
     if (title, content) == (e.title, e.content):
@@ -466,6 +471,7 @@ def edit_entry(db: Session, e: CbEntry, title: str, content: str, actor: str) ->
         if a is not None:
             article_changed(db, a, "KB Curation", allow_new=False)
     db.commit()
+    kb_format.later("cb", e.id, e.content, old["old_content"])
 
 
 # ── the chatbot's Word document, while it is still the chatbot's source ───────────────────────────────────────────
