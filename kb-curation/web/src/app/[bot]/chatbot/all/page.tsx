@@ -91,6 +91,7 @@ function Entry({ bot, e, hue, onSaved }: { bot: string; e: CbDocEntry; hue: stri
       toast("Saved. It goes out with the next published version.");
       setEditing(false);
       onSaved();
+      setTimeout(onSaved, 8000);              // pick up the headings and lists KB Curation adds in the background
     } catch (err) { toast((err as Error).message, true); } finally { setBusy(false); }
   };
   return (
@@ -111,7 +112,7 @@ function Entry({ bot, e, hue, onSaved }: { bot: string; e: CbDocEntry; hue: stri
         <>
           <textarea className={cn(inputCls, "h-auto min-h-[260px] py-2 font-mono text-[13px] leading-relaxed")} rows={Math.min(30, Math.max(8, text.split("\n").length + 1))}
             value={text} onChange={(ev) => setText(ev.target.value)} aria-label="Entry text" />
-          <p className="mt-1.5 text-xs text-muted">One item per line: “## ” for a heading, “- ” for a bullet, “1. ” for a step, “a | b” for a table row.</p>
+          <p className="mt-1.5 text-xs text-muted">Type or paste it in any shape: when you save, KB Curation puts it into the KB format (“## ” headings, “- ” bullets, “1. ” steps, “a | b” table rows) without changing a word.</p>
         </>
       ) : <Rich content={e.content} />}
     </article>

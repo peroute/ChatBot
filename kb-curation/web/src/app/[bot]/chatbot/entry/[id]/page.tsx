@@ -107,7 +107,7 @@ function Entry({ id }: { id: string }) {
               <div className="space-y-3">
                 <input className={inputCls} value={title} onChange={(ev) => setTitle(ev.target.value)} aria-label="Title" />
                 <textarea className={cn(inputCls, "h-[420px] py-2 font-mono text-[13px] leading-relaxed")} value={text} onChange={(ev) => setText(ev.target.value)} aria-label="Proposed text" />
-                <p className="text-xs text-muted">One item per line: “## ” for a heading, “- ” for a bullet, “1. ” for a step, “a | b” for a table row.</p>
+                <p className="text-xs text-muted">Type or paste it in any shape: when you save, KB Curation puts it into the KB format (“## ” headings, “- ” bullets, “1. ” steps, “a | b” table rows) without changing a word.</p>
               </div>
             ) : e.kind === "update" && view === "changes" && e.word_diff ? <WordDiff segs={e.word_diff} />
               : e.kind === "update" && view === "article" && e.article_diff ? <WordDiff segs={e.article_diff} />

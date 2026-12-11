@@ -382,8 +382,10 @@ def _check(db: Session, bot_id: int, title: str | None, content: str | None, cat
         raise SnError("The content cannot be empty.")
 
 
-def _tidy(content: str) -> str:
-    return "\n".join(x.rstrip() for x in content.strip().splitlines())
+def _tidy(content: str, before: str | None = None) -> str:
+    """Whatever shape the text was typed or pasted in, save it in the KB's own format (see kb_format)."""
+    from . import kb_format
+    return kb_format.relink(kb_format.tidy(content), before)
 
 
 def create_article(db: Session, bot: Chatbot, actor: str, *, title: str, content: str, category_id: int | None,
@@ -398,6 +400,8 @@ def create_article(db: Session, bot: Chatbot, actor: str, *, title: str, content
     db.add(a)
     db.flush()
     log(db, a, "created", actor, review=review)
+    from . import kb_format
+    kb_format.later("sn", a.id, a.p_content, None)
     return a
 
 
@@ -412,16 +416,20 @@ def edit(db: Session, a: SnArticle, actor: str, *, title=None, content=None, cat
         a.p_title, a.p_content, a.p_category_id = a.title, a.content, a.category_id
         a.p_stage, a.p_kind = "draft", "edit"
     before = {"title": a.p_title, "content": a.p_content}
-    changed = (title is not None and title.strip() != before["title"]) or (content is not None and _tidy(content) != before["content"])
+    text = _tidy(content, before["content"]) if content is not None else None
+    changed = (title is not None and title.strip() != before["title"]) or (text is not None and text != before["content"])
     if title is not None:
         a.p_title = title.strip()
-    if content is not None:
-        a.p_content = _tidy(content)
+    if text is not None:
+        a.p_content = text
     if category_id is not None:
         a.p_category_id = category_id or None
     a.p_edited = a.p_edited or changed
     a.app_changed = True
     log(db, a, "edited", actor, text_changed=changed, **(before if changed else {}))
+    if text is not None and text != before["content"]:
+        from . import kb_format
+        kb_format.later("sn", a.id, text, before["content"])
 
 
 def set_flags(db: Session, a: SnArticle, actor: str, flags: list[str]) -> None:

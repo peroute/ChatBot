@@ -280,7 +280,7 @@ function Detail({ id, bot, cats, onDecided, onChanged }: { id: number; bot: stri
             {cats.filter((c) => c.open).map((c) => <option key={c.id} value={c.id}>{c.path}</option>)}
           </select>
           <textarea className="h-[420px] w-full rounded-[10px] border border-line p-3 font-mono text-[12.5px] leading-relaxed outline-none focus:border-neutral-400" value={draft.content} onChange={(e) => setDraft({ ...draft, content: e.target.value })} />
-          <p className="text-xs text-muted">One item per line: “## ” headings, “- ” bullets, “1. ” steps, “a | b” table rows, [text](url) links. Keep image lines as they are.</p>
+          <p className="text-xs text-muted">Type or paste it in any shape: when you save, KB Curation puts it into the KB format (“## ” headings, “- ” bullets, “1. ” steps, “a | b” table rows, [text](url) links) without changing a word. Headings and lists in pasted text follow a few seconds later.</p>
           <div className="rounded-xl border border-line px-4 py-3">
             <p className="mb-2 text-[13px] font-medium">Flags <span className="font-normal text-muted">· apply as soon as you save, even before the text is published</span></p>
             <div className="flex flex-wrap gap-x-5 gap-y-1.5">
