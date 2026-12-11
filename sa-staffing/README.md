@@ -26,3 +26,18 @@ Tables are created on first start. Create Ceasar's account (asks for the passwor
 ```bash
 .venv/Scripts/python -m pytest -q    # database tests run when SA_TEST_DATABASE_URL is set (in .env or the shell)
 ```
+
+## Web app
+
+```bash
+cd web && npm install && cp .env.example .env.local
+npm run dev -- -p 3020                                                     # UI   http://localhost:3020
+```
+
+## Docker
+
+```bash
+cp .env.example .env                    # then set SA_DB_PASSWORD (and the URLs/sub-path on the server)
+docker compose up -d --build            # API on 127.0.0.1:8020, web on 127.0.0.1:3020
+docker compose exec api python -m app.users add-manager "Ceasar Name" ceasar@ttu.edu "806 555 0100"
+```
