@@ -5,6 +5,7 @@ vectors/.env
 .env.*
 !vectors/.env.example
 !sa-staffing/backend/.env.example
+!sa-staffing/web/.env.example
 
 # ── Python ─────────────────────────────────────────────────────────────────────
 vectors/.venv/
