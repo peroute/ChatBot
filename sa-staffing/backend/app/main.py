@@ -13,8 +13,10 @@ from sqlalchemy.orm import Session
 
 from .config import WEB_ORIGIN
 from .db import Base, engine, get_db
-from .models import LoginSession, User
-from .users import COOKIE, DUMMY_HASH, current_user, norm_email, start_session, token_hash, verify_password
+from . import students
+from .models import LoginSession, User, now
+from .users import (COOKIE, DUMMY_HASH, MIN_PASSWORD, current_user, hash_password, norm_email, start_session, token_hash,
+                    verify_password)
 
 
 @asynccontextmanager
@@ -78,6 +80,36 @@ def login(b: LoginIn, request: Request, response: Response, db: Session = Depend
     return {"name": user.name, "role": user.role}
 
 
+# ── sign-up ───────────────────────────────────────────────────────────────────
+class SignupIn(BaseModel):
+    name: str
+    email: str
+    phone: str
+    password: str
+
+
+@app.post("/api/signup")
+def signup(b: SignupIn, response: Response, db: Session = Depends(get_db)):
+    """An invited student creates their account. Only emails Ceasar added, and only once.
+    Their phone is saved if Ceasar didn't enter one; if he did, it must match.
+    The sign-up page says signing up means agreeing to texts, so signed_up_at is also when they agreed."""
+    name, email, phone = students.clean_person(b.name, b.email, b.phone)
+    if not phone:
+        raise HTTPException(422, "Enter your phone number")
+    if len(b.password) < MIN_PASSWORD:
+        raise HTTPException(422, f"Password must be at least {MIN_PASSWORD} characters")
+    user = db.scalar(select(User).where(User.email == email, User.role == "sa"))
+    if not user:  # also a manager's email: sign-up never touches a manager account
+        raise HTTPException(403, "Ceasar hasn't added this email yet. Ask him to add you.")
+    if user.password_hash:
+        raise HTTPException(409, "This email already has an account. Sign in instead.")
+    if user.phone and user.phone != phone:  # Ceasar entered one: it must be theirs
+        raise HTTPException(422, "This phone number doesn't match the one Ceasar has for you. Check it, or ask him to fix it.")
+    user.name, user.phone, user.password_hash, user.signed_up_at = name, phone, hash_password(b.password), now()
+    start_session(db, user, response)  # commits the account and the session together
+    return {"name": user.name, "role": user.role}
+
+
 @api.post("/api/logout")
 def logout(response: Response, sa_session: str | None = Cookie(default=None), db: Session = Depends(get_db)):
     if s := db.get(LoginSession, token_hash(sa_session or "")):
@@ -93,3 +125,4 @@ def me(user: User = Depends(current_user)):
 
 
 app.include_router(api)
+app.include_router(students.router)

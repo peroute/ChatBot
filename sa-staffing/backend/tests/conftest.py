@@ -41,13 +41,21 @@ def client(db):
         yield c
 
 
-def make_user(db, email: str, role: str, password: str | None = None, name: str = "Ceasar"):
+def make_user(db, email: str, role: str, password: str | None = None, name: str = "Ceasar", phone: str | None = None):
     """Add a user straight to the database. No password = invited, not signed up yet."""
     from app.models import User
     from app.users import hash_password
 
-    u = User(name=name, email=email, phone="8065550100", role=role,
+    u = User(name=name, email=email, phone=phone, role=role,
              password_hash=hash_password(password) if password else None)
     db.add(u)
     db.commit()
     return u
+
+
+@pytest.fixture()
+def manager_client(client, db):
+    """The app, signed in as Ceasar."""
+    make_user(db, "c@ttu.edu", "manager", password="longenough1")
+    client.post("/api/login", json={"email": "c@ttu.edu", "password": "longenough1"})
+    return client

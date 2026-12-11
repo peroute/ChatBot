@@ -25,10 +25,10 @@ class User(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     name: Mapped[str] = mapped_column(String(80))
     email: Mapped[str] = mapped_column(String(200), unique=True)  # always lower-case
-    phone: Mapped[str] = mapped_column(String(10))  # 10 digits, no +1 (added when texting)
+    phone: Mapped[str | None] = mapped_column(String(10))  # 10 digits, no +1 (added when texting); None until they sign up
     role: Mapped[str] = mapped_column(String(10))  # "manager" | "sa"
     password_hash: Mapped[str | None] = mapped_column(String(200))  # None = invited, not signed up yet
-    signed_up_at: Mapped[datetime | None] = mapped_column(TS)  # sign-up needs the texts checkbox, so also when they agreed to texts
+    signed_up_at: Mapped[datetime | None] = mapped_column(TS)  # signing up = agreeing to texts (said on the page), so also when they agreed
     created_at: Mapped[datetime] = mapped_column(TS, default=now)
 
 
