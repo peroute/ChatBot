@@ -109,7 +109,7 @@ export function ArticleForm({ bot, article, category, from }: { bot: string; art
         <div>
           <Label>Article</Label>
           <textarea className="h-[360px] w-full rounded-[10px] border border-line p-3 font-mono text-[12.5px] leading-relaxed outline-none focus:border-neutral-400" value={f.content} onChange={(e) => setF({ ...f, content: e.target.value })} />
-          <p className="mt-1 text-xs text-muted">One item per line: “## ” headings, “- ” bullets, “1. ” steps, “a | b” table rows, [text](url) links. Keep image lines as they are.</p>
+          <p className="mt-1 text-xs text-muted">Type or paste it in any shape: when you save, KB Curation puts it into the KB format (“## ” headings, “- ” bullets, “1. ” steps, “a | b” table rows, [text](url) links) without changing a word. Headings and lists in pasted text follow a few seconds later.</p>
         </div>
         <div>
           <Label>Flags <span className="font-normal text-muted">(optional)</span></Label>

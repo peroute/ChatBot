@@ -7,7 +7,7 @@ import { api, useApi } from "@/lib/api";
 import { CB_HISTORY, CB_KIND, type CbArticle, type CbCategories, type CbEntryDetail } from "@/lib/cb";
 import { useBot } from "@/components/shell";
 import { Rich } from "@/components/rich";
-import { TryChat } from "@/components/try-chat";
+import { useTrySubject } from "@/components/try-chat";
 import { WordDiff } from "@/components/word-diff";
 import { Badge, Button, Card, ErrorNote, inputCls, Loading, Page, SnStateBadge, Tabs, useToast } from "@/components/ui";
 import { cn, dateTime } from "@/lib/utils";
@@ -39,6 +39,7 @@ function Entry({ id }: { id: string }) {
   const [find, setFind] = useState("");
   const found = useApi<CbArticle[]>(linking ? `/api/chatbots/${bot}/chatbot/articles?q=${encodeURIComponent(find)}` : null);
   const e = q.data;
+  useTrySubject(e ? { entryId: e.id, title: e.title } : null);   // Try in chatbot checks answers against this entry
 
   const act = async (action: "approve" | "reject") => {
     if (!e?.kind) return;
@@ -106,7 +107,7 @@ function Entry({ id }: { id: string }) {
               <div className="space-y-3">
                 <input className={inputCls} value={title} onChange={(ev) => setTitle(ev.target.value)} aria-label="Title" />
                 <textarea className={cn(inputCls, "h-[420px] py-2 font-mono text-[13px] leading-relaxed")} value={text} onChange={(ev) => setText(ev.target.value)} aria-label="Proposed text" />
-                <p className="text-xs text-muted">One item per line: “## ” for a heading, “- ” for a bullet, “1. ” for a step, “a | b” for a table row.</p>
+                <p className="text-xs text-muted">Type or paste it in any shape: when you save, KB Curation puts it into the KB format (“## ” headings, “- ” bullets, “1. ” steps, “a | b” table rows) without changing a word.</p>
               </div>
             ) : e.kind === "update" && view === "changes" && e.word_diff ? <WordDiff segs={e.word_diff} />
               : e.kind === "update" && view === "article" && e.article_diff ? <WordDiff segs={e.article_diff} />
@@ -200,7 +201,6 @@ function Entry({ id }: { id: string }) {
           </div>
         </Card>
       </div>
-      <TryChat bot={bot} entryId={e.id} title={e.title} />
     </Page>
   );
 }

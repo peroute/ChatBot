@@ -117,3 +117,24 @@ def test_try_respects_category_access(env, monkeypatch) -> None:
         assert c.get("/api/chatbots/lms/try/status", params={"entry_id": 1}).status_code == 404
     finally:
         app.dependency_overrides.clear()
+
+
+def test_try_keeps_a_history(env, api_client, monkeypatch) -> None:
+    """Every question asked is kept: your own list, everyone's for people with the whole KB, and one article's."""
+    from app.models import TryLog
+
+    s, sn, lms, rows, _ = _setup(env, monkeypatch, [])
+    c = api_client
+    a = rows["KB10"]
+    c.post("/api/chatbots/lms/try", json={"message": "How do I submit?", "article_id": a.id})
+    c.post("/api/chatbots/lms/try", json={"message": "Anything else?"})
+    s.add(TryLog(chatbot_id=lms.id, user_id=99, actor="Lee", question="Someone else's", answer="x"))
+    s.commit()
+    mine = c.get("/api/chatbots/lms/try/history").json()
+    assert [h["question"] for h in mine] == ["Anything else?", "How do I submit?"]
+    first = mine[1]
+    assert first["about"] == "Submit an assignment" and first["verdict"] == "uses" and first["mine"] is True and first["answer"].startswith("Open")
+    assert mine[0]["about"] is None and mine[0]["verdict"] is None
+    every = c.get("/api/chatbots/lms/try/history", params={"everyone": True}).json()
+    assert len(every) == 3 and every[0]["actor"] == "Lee" and every[0]["mine"] is False
+    assert [h["question"] for h in c.get("/api/chatbots/lms/try/history", params={"article_id": a.id}).json()] == ["How do I submit?"]

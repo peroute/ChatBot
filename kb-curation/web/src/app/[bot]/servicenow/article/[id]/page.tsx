@@ -7,7 +7,7 @@ import { api, useApi } from "@/lib/api";
 import type { SnArticle, SnArticleDetail } from "@/lib/sn";
 import { useBot } from "@/components/shell";
 import { Rich } from "@/components/rich";
-import { TryChat } from "@/components/try-chat";
+import { useTrySubject } from "@/components/try-chat";
 import { WordDiff } from "@/components/word-diff";
 import { Badge, Button, Card, ErrorNote, inputCls, Loading, Modal, Page, SnStateBadge, Tabs, useToast } from "@/components/ui";
 import { cn, dateTime, shortUrl } from "@/lib/utils";
@@ -32,7 +32,7 @@ const SAID: Record<string, string> = {
   created: "Created", edited: "Edited", flags_changed: "Flags changed", proposed_new: "Suggested by the AI",
   ai_update: "Update suggested by the AI", ai_remove: "Retirement suggested by the AI", published: "Published",
   sent_back: "Sent back to draft", sent_for_review: "Sent for review", discarded: "Draft discarded", kept_published: "Kept published",
-  retired: "Retired", restored: "Restored as a draft", suggested_retire: "Retirement suggested",
+  retired: "Retired", restored: "Restored as a draft", suggested_retire: "Retirement suggested", formatted: "Formatting tidied by KB Curation (same words)",
 };
 
 export default function SnArticlePage() {
@@ -50,9 +50,11 @@ function Inner() {
   const router = useRouter();
   const toast = useToast();
   const { data: a, error, setData } = useApi<SnArticleDetail>(`/api/servicenow/articles/${id}`);
+  useTrySubject(a ? { articleId: a.id, title: a.title } : null);   // Try in chatbot checks answers against this article
   const queueUrl = `/api/chatbots/${bot}/servicenow/articles?status=queue&limit=500`;
   const queue = useApi<{ articles: SnArticle[] }>(fromTodo ? queueUrl : null);
   const flagList = useApi<string[]>(`/api/chatbots/${bot}/servicenow/flags`);
+  const visitors = useApi<{ views: number; helpful: number; not_helpful: number; total: number; open: number; shown: boolean; ticked: boolean; site_on: boolean; why_not: string | null }>(`/api/chatbots/${bot}/feedback-summary/${id}`);
   const [view, setView] = useState<View>("changes");
   const [note, setNote] = useState("");
   const [noting, setNoting] = useState(false);
@@ -93,7 +95,7 @@ function Inner() {
   };
   const saveFlags = async (flags: string[]) => {
     setBusy("flags");
-    try { setData(await api<SnArticleDetail>(`/api/servicenow/articles/${a.id}`, { method: "PATCH", body: { flags } })); flagList.reload(); }
+    try { setData(await api<SnArticleDetail>(`/api/servicenow/articles/${a.id}`, { method: "PATCH", body: { flags } })); flagList.reload(); visitors.reload(); }
     catch (e) { toast((e as Error).message, true); } finally { setBusy(null); }
   };
   const allFlags = [...new Set([...(flagList.data ?? []), ...a.flags])];
@@ -230,6 +232,31 @@ function Inner() {
               </a>
             )) : <p className="text-muted">No web page linked yet. <Link href={`/${bot}/servicenow/web-pages`} className="underline">Web pages</Link></p>}
           </Field>
+          {visitors.data && (
+            <Field label="Support site">
+              <label className={cn("flex items-center gap-2", a.flags.includes("Internal only") && "opacity-50")}>
+                <input type="checkbox" checked={visitors.data.ticked} disabled={a.flags.includes("Internal only")} onChange={async (e) => {
+                  try {
+                    await api(`/api/chatbots/${bot}/support/articles`, { body: { ids: [a.id], shown: e.target.checked } });
+                    visitors.reload();
+                  } catch (err) { toast(err instanceof Error ? err.message : "Couldn't change that", true); }
+                }} />
+                Show on support site
+              </label>
+              {visitors.data.shown && <a href={`${process.env.NEXT_PUBLIC_BASE_PATH ?? ""}/support/${bot}/article/${a.id}`} target="_blank" rel="noreferrer" className="mt-1 flex items-center gap-1.5 text-xs hover:underline">View it there <ExternalLink className="size-3 text-muted" /></a>}
+              {visitors.data.ticked && visitors.data.why_not && <p className="mt-1 text-xs text-amber-700">Not shown: {visitors.data.why_not}.</p>}
+              {visitors.data.ticked && !visitors.data.why_not && !visitors.data.site_on && <p className="mt-1 text-xs text-muted">Shown once an admin turns the support site on.</p>}
+              <p className="mt-1 text-xs text-muted">
+                {visitors.data.views.toLocaleString()} {visitors.data.views === 1 ? "view" : "views"}
+                {visitors.data.helpful + visitors.data.not_helpful > 0 && ` · ${Math.round((100 * visitors.data.helpful) / (visitors.data.helpful + visitors.data.not_helpful))}% helpful (${visitors.data.helpful + visitors.data.not_helpful} votes)`}
+              </p>
+              {visitors.data.total > 0 && (
+                <Link href={`/${bot}/feedback?status=all&article=${a.id}`} className="mt-1 block text-xs text-brand hover:underline">
+                  {visitors.data.total} from visitors{visitors.data.open > 0 && `, ${visitors.data.open} open`}
+                </Link>
+              )}
+            </Field>
+          )}
           {a.history.length > 0 && (
             <Field label="History">
               <div className="space-y-1 text-xs text-neutral-600">
@@ -250,7 +277,6 @@ function Inner() {
           <p className="text-sm text-muted">{confirmText.body}</p>
         </Modal>
       )}
-      <TryChat bot={bot} articleId={a.id} title={a.title} />
     </Page>
   );
 }
