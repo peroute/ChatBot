@@ -1,0 +1,95 @@
+"""SA Staffing API."""
+from __future__ import annotations
+
+import threading
+import time
+from contextlib import asynccontextmanager
+
+from fastapi import APIRouter, Cookie, Depends, FastAPI, HTTPException, Request, Response
+from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from .config import WEB_ORIGIN
+from .db import Base, engine, get_db
+from .models import LoginSession, User
+from .users import COOKIE, DUMMY_HASH, current_user, norm_email, start_session, token_hash, verify_password
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    Base.metadata.create_all(engine)
+    yield
+
+
+app = FastAPI(title="SA Staffing", lifespan=lifespan)
+app.add_middleware(CORSMiddleware, allow_origins=[WEB_ORIGIN, "http://localhost:3020", "http://127.0.0.1:3020"],
+                   allow_methods=["*"], allow_headers=["*"], allow_credentials=True)
+
+# Every route except health, login and sign-up is on this router, so none can be left open by mistake.
+api = APIRouter(dependencies=[Depends(current_user)])
+
+
+@app.get("/api/health")
+def health():
+    return {"ok": True}
+
+
+# ── sign-in ───────────────────────────────────────────────────────────────────
+class LoginIn(BaseModel):
+    email: str
+    password: str
+
+
+LOGIN_TRIES, LOGIN_WINDOW = 5, 600  # wrong passwords allowed per email and per address, in this many seconds
+_login_fails: dict[str, list[float]] = {}
+_login_lock = threading.Lock()
+
+
+def _login_blocked(keys: list[str]) -> bool:
+    cut = time.time() - LOGIN_WINDOW
+    with _login_lock:
+        for k in list(_login_fails):
+            _login_fails[k] = [t for t in _login_fails[k] if t > cut]
+            if not _login_fails[k]:
+                del _login_fails[k]
+        return any(len(_login_fails.get(k, [])) >= LOGIN_TRIES for k in keys)
+
+
+@app.post("/api/login")
+def login(b: LoginIn, request: Request, response: Response, db: Session = Depends(get_db)):
+    # behind nginx the last X-Forwarded-For entry is the one nginx added itself: the real caller, not something they typed
+    ip = (request.headers.get("x-forwarded-for") or (request.client.host if request.client else "")).split(",")[-1].strip()
+    email = norm_email(b.email)
+    keys = [f"email:{email}", f"ip:{ip}"]
+    if _login_blocked(keys):  # checked before the password, so guessing stops costing CPU too
+        raise HTTPException(429, "Too many wrong passwords. Wait 10 minutes and try again.")
+    user = db.scalar(select(User).where(User.email == email))
+    ok = verify_password(b.password, user.password_hash if user and user.password_hash else DUMMY_HASH)
+    if not (user and user.password_hash and ok):
+        with _login_lock:
+            for k in keys:
+                _login_fails.setdefault(k, []).append(time.time())
+        raise HTTPException(401, "Wrong email or password")
+    with _login_lock:
+        _login_fails.pop(keys[0], None)
+    start_session(db, user, response)
+    return {"name": user.name, "role": user.role}
+
+
+@api.post("/api/logout")
+def logout(response: Response, sa_session: str | None = Cookie(default=None), db: Session = Depends(get_db)):
+    if s := db.get(LoginSession, token_hash(sa_session or "")):
+        db.delete(s)
+        db.commit()
+    response.delete_cookie(COOKIE)
+    return {"ok": True}
+
+
+@api.get("/api/me")
+def me(user: User = Depends(current_user)):
+    return {"id": user.id, "name": user.name, "email": user.email, "role": user.role}
+
+
+app.include_router(api)

@@ -1,0 +1,53 @@
+"""Shared fixtures. Database tests need a throwaway Postgres database: set SA_TEST_DATABASE_URL
+(e.g. postgresql+psycopg://postgres:pw@localhost:5432/sa_staffing_test); they are skipped otherwise."""
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+import pytest
+from dotenv import load_dotenv
+
+load_dotenv(Path(__file__).resolve().parent.parent / ".env")  # SA_TEST_DATABASE_URL may live in backend/.env
+
+DB = os.getenv("SA_TEST_DATABASE_URL")
+needs_db = pytest.mark.skipif(not DB, reason="set SA_TEST_DATABASE_URL to run database tests")
+if DB:
+    os.environ["DATABASE_URL"] = DB  # before app.db is imported, so the app never touches the real database
+
+
+@pytest.fixture()
+def db():
+    """A fresh schema on the test database, dropped afterwards."""
+    from app.db import Base, SessionLocal, engine
+
+    Base.metadata.drop_all(engine)
+    Base.metadata.create_all(engine)
+    s = SessionLocal()
+    yield s
+    s.close()
+    Base.metadata.drop_all(engine)
+
+
+@pytest.fixture()
+def client(db):
+    """The real app, talking to the test database. Login throttling starts clean for each test."""
+    from fastapi.testclient import TestClient
+
+    from app import main
+
+    main._login_fails.clear()
+    with TestClient(main.app) as c:
+        yield c
+
+
+def make_user(db, email: str, role: str, password: str | None = None, name: str = "Ceasar"):
+    """Add a user straight to the database. No password = invited, not signed up yet."""
+    from app.models import User
+    from app.users import hash_password
+
+    u = User(name=name, email=email, phone="8065550100", role=role,
+             password_hash=hash_password(password) if password else None)
+    db.add(u)
+    db.commit()
+    return u
