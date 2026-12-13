@@ -16,7 +16,7 @@ from pydantic import BaseModel
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.orm import Session
 
-from . import ai, categorize, cb_api, chat_test, support, chatbot_kb, docgen, gdocs, pipeline, publish, review, scope, servicenow, sn_api, personal, team, orbit_api, orbit_connect, work_api
+from . import ai, assistant, categorize, cb_api, chat_test, support, chatbot_kb, docgen, gdocs, pipeline, publish, review, scope, servicenow, sn_api, personal, team, orbit_api, orbit_connect, work_api
 from .config import DATA_DIR, EXTRA_ORIGINS, WEB_ORIGIN
 from .crawler import canon
 from .db import Base, SessionLocal, engine, get_db
@@ -107,6 +107,7 @@ async def lifespan(_: FastAPI):
             con.exec_driver_sql(f"CREATE INDEX IF NOT EXISTS ix_{table}_project_id ON {table} (project_id)")
         con.exec_driver_sql("ALTER TABLE pk_chats ADD COLUMN IF NOT EXISTS visitor BOOLEAN NOT NULL DEFAULT false")
         con.exec_driver_sql("ALTER TABLE pk_chats ADD COLUMN IF NOT EXISTS about VARCHAR(20)")
+        con.exec_driver_sql("ALTER TABLE pk_messages ADD COLUMN IF NOT EXISTS meta JSONB DEFAULT '{}'::jsonb")
         con.exec_driver_sql("DELETE FROM pk_chats WHERE project_id IS NULL AND about IS NULL")   # Team KB chats have no project: keep them
         con.exec_driver_sql("DELETE FROM pk_sources WHERE project_id IS NULL")   # their passages go with them (cascade)
     seed()
@@ -139,6 +140,7 @@ app.include_router(sn_api.router)   # ServiceNow: locked the same way inside sn_
 app.include_router(sn_api.public)   # ServiceNow: image files and the token-guarded import
 app.include_router(cb_api.feed)     # the live chatbot reads the published chatbot KB here, with its own token
 app.include_router(personal.router)  # Personal KB: each person's own files, notes and chat, private to them
+app.include_router(assistant.router) # the Personal KB and Team KB chat: an assistant with tools, streamed
 app.include_router(team.router)      # Team KB: the dev team asks about each other's Personal KB projects
 app.include_router(work_api.router)         # Worklog: projects, issues, sprints, board (planning/worklog.md)
 app.include_router(orbit_api.router)        # Orbit: everyone's work in one map, fed by Claude (planning/orbit.md)
