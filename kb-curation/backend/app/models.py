@@ -626,3 +626,7 @@ class SpStat(Base):
     views: Mapped[int] = mapped_column(Integer, default=0)
     helpful: Mapped[int] = mapped_column(Integer, default=0)
     not_helpful: Mapped[int] = mapped_column(Integer, default=0)
+
+
+# Worklog and Orbit keep their tables in work_models; importing it here registers them wherever the models are loaded.
+from . import work_models  # noqa: E402,F401
