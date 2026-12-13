@@ -1,14 +1,14 @@
 "use client";
-import { AlertTriangle, ArrowLeft, BookOpenCheck, Check, Download, Eye, FileText, Globe, History, Loader2, Lock, MessageSquarePlus, NotebookPen, Pencil, RefreshCw, Search, Send, Settings, Trash2, Upload, Users, X } from "lucide-react";
+import { AlertTriangle, ArrowLeft, BookOpenCheck, Check, Download, Eye, FileText, Globe, History, Loader2, Lock, MessageSquarePlus, NotebookPen, Pencil, RefreshCw, Search, Settings, Trash2, Upload, Users, X } from "lucide-react";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { API, api, useApi } from "@/lib/api";
 import { Avatar, Badge, Button, Drawer, ErrorNote, inputCls, Label, Loading, Modal, Tabs, ToastProvider, useToast } from "@/components/ui";
 import { ago, cn } from "@/lib/utils";
 import { Bar, PK_OFF, type Me } from "../bar";
 import { TeamPicker, type Member, type Project } from "../team";
-import { Answer, type Cite } from "../answer";
+import { Composer, Starters, Thread, useAssistant, type Msg } from "../assistant";
 
 /* Inside one Personal KB project: its files and notes, and chats that answer from them. What shows depends on your
    role: the owner does everything, a member what their two switches allow, a visitor (public project) reads and asks. */
@@ -18,8 +18,7 @@ type Source = {
   chars: number; chunks: number; embedded: boolean; updated_at: string; text?: string; cut?: boolean; added_by: string; mine: boolean;
 };
 type Sources = { sources: Source[]; ai: boolean; max_file_mb: number; types: string[]; bytes: number };
-// type Cite: moved to ../answer.tsx
-type Msg = { id: number; role: "user" | "assistant"; content: string; citations: Cite[]; source_ids: number[] };
+// type Cite: moved to ../answer.tsx; type Msg: ../assistant.tsx
 type Chat = { id: number; title: string; updated_at: string; by: string; mine: boolean };
 type Full = Project & { team: (Member & { added_at: string })[] };
 
@@ -45,9 +44,7 @@ function Personal() {
   const [find, setFind] = useState("");
   const [open, setOpen] = useState<{ id: number; snippet?: string } | "new-note" | null>(null);
   const [chat, setChat] = useState<Chat | null>(null);              // the chat on screen; null: a new one
-  const [msgs, setMsgs] = useState<Msg[]>([]);
   const [question, setQuestion] = useState("");
-  const [asking, setAsking] = useState(false);
   const [uploading, setUploading] = useState(0);
   const [history, setHistory] = useState(false);
   const [histTab, setHistTab] = useState<"mine" | "team">("mine");
@@ -57,7 +54,6 @@ function Personal() {
   const end = useRef<HTMLDivElement>(null);
 
   const all = useMemo(() => list.data?.sources ?? [], [list.data]);
-  useEffect(() => { end.current?.scrollIntoView({ behavior: "smooth", block: "end" }); }, [msgs, asking]);
   const reading = all.some((s) => s.status === "indexing");
   const reloadList = list.reload;
   useEffect(() => {                                              // refresh only while a source is being read
@@ -86,6 +82,18 @@ function Personal() {
   const toggle = (sid: number) => setOff((o) => { const n = new Set(o); if (n.has(sid)) n.delete(sid); else n.add(sid); return n; });
   const readOnly = chat !== null && !chat.mine;
 
+  // the chat: an assistant that searches, reads and asks back, streamed (../assistant.tsx, backend app/assistant.py)
+  const chatId = chat?.id ?? null;
+  const pickedKey = picked.length === ready.length ? "" : picked.map((s) => s.id).join(",");   // empty: every source
+  const body = useCallback(() => ({ chat_id: chatId, source_ids: pickedKey ? pickedKey.split(",").map(Number) : [] }), [chatId, pickedKey]);
+  const onChatSaved = useCallback((c: Chat) => { setChat(c); chats.reload(); teamChats.reload(); }, [chats.reload, teamChats.reload]); // eslint-disable-line react-hooks/exhaustive-deps
+  const onNote = useCallback((n: { id: number; title: string }) => { toast(`Saved the note “${n.title}”.`); list.reload(); project.reload(); }, [toast, list.reload, project.reload]); // eslint-disable-line react-hooks/exhaustive-deps
+  const onError = useCallback((msg: string, q: string) => { toast(msg, true); setQuestion((cur) => cur || q); }, [toast]);
+  const { msgs, setMsgs, busy: asking, send, stop } = useAssistant<Chat>({ url: `${base}/chat`, body, onChat: onChatSaved, onNote, onError });
+  const atBottom = useRef(true);
+  const scroller = useRef<HTMLDivElement>(null);
+  useEffect(() => { if (atBottom.current) end.current?.scrollIntoView({ block: "end" }); }, [msgs]);
+
   const upload = async (files: FileList | File[]) => {
     const arr = [...files];
     setUploading(arr.length);
@@ -112,6 +120,7 @@ function Personal() {
     try {
       const c = await api<Chat & { messages: Msg[] }>(`${base}/chats/${cid}`);
       if (!show(null)) return;
+      atBottom.current = true;
       setChat(c); setMsgs(c.messages); setHistory(false);
     } catch (e) { toast((e as Error).message, true); }
   };
@@ -120,17 +129,24 @@ function Personal() {
     if (!window.confirm("Delete this chat? This cannot be undone.")) return;
     try { await api(`${base}/chats/${cid}`, { method: "DELETE" }); if (cid === chat?.id) newChat(); chats.reload(); teamChats.reload(); } catch (e) { toast((e as Error).message, true); }
   };
-  const ask = async () => {
-    const q = question.trim();
+  // the assistant can also answer from general knowledge and help with writing, so a project with no files can still chat
+  const ask = (text?: string, replaceFrom?: number) => {
+    const q = (text ?? question).trim();
     if (!q || asking || readOnly) return;
-    if (!picked.length) { toast(ready.length ? "Tick at least one source to answer from." : p?.can_upload ? "Add a file or a note first." : "This project has no files yet.", true); return; }
+    if (ready.length && !picked.length) { toast("Tick at least one source to answer from.", true); return; }
     if (!show(null)) return;
-    setQuestion(""); setAsking(true);
-    setMsgs((m) => [...m, { id: -Date.now(), role: "user", content: q, citations: [], source_ids: [] }]);
+    if (text === undefined) setQuestion("");
+    atBottom.current = true;
+    send(q, replaceFrom);
+  };
+  const saveAsNote = async (m: Msg) => {
+    const i = msgs.findIndex((x) => x.id === m.id);
+    const asked = i > 0 ? msgs[i - 1].content : "";
+    const title = (asked.split("\n")[0] || "Saved answer").slice(0, 120);
     try {
-      const r = await api<{ chat: Chat; message: Msg }>(`${base}/ask`, { body: { question: q, chat_id: chat?.id ?? null, source_ids: picked.length === ready.length ? [] : picked.map((s) => s.id) } });
-      setChat(r.chat); setMsgs((m) => [...m, r.message]); chats.reload(); teamChats.reload();
-    } catch (e) { toast((e as Error).message, true); setMsgs((m) => m.slice(0, -1)); setQuestion(q); } finally { setAsking(false); }
+      await api(`${base}/sources/note`, { body: { title, content: m.content.replace(/\[(\d{1,3})\](?!\()/g, "") } });
+      toast(`Saved as the note “${title}”.`); list.reload(); project.reload();
+    } catch (e) { toast((e as Error).message, true); }
   };
 
   if (project.error && !p) {
@@ -258,7 +274,7 @@ function Personal() {
           {/* the chat stays mounted behind an open source, so it is where you left it when you come back */}
           <div className={cn("flex min-h-0 flex-1 flex-col", open && "hidden")}>
               <div className="flex items-center gap-2 border-b border-line px-5 py-3">
-                <h2 className="min-w-0 flex-1 truncate text-sm font-semibold">{chat ? chat.title : "Ask this project's files"}</h2>
+                <h2 className="min-w-0 flex-1 truncate text-sm font-semibold">{chat ? chat.title : "Assistant"}</h2>
                 <Button size="sm" disabled={asking} onClick={() => setHistory((h) => !h)}><History className="size-3.5" /> Chats{chats.data?.length ? ` (${chats.data.length})` : ""}</Button>
                 <Button size="sm" disabled={asking} onClick={newChat}><MessageSquarePlus className="size-3.5" /> New chat</Button>
               </div>
@@ -280,58 +296,41 @@ function Personal() {
                   ))}
                 </div>
               )}
-              <div className="scroll-thin min-h-0 flex-1 overflow-y-auto px-5 py-5">
+              <div ref={scroller} className="scroll-thin min-h-0 flex-1 overflow-y-auto px-5 py-6"
+                onScroll={(e) => { const t = e.currentTarget; atBottom.current = t.scrollHeight - t.scrollTop - t.clientHeight < 80; }}>
                 {msgs.length === 0 ? (
-                  <div className="mx-auto max-w-lg pt-16 text-center">
+                  <div className="mx-auto max-w-xl pt-12 text-center">
                     <div className="mx-auto flex size-11 items-center justify-center rounded-2xl bg-ink text-white"><BookOpenCheck className="size-5" /></div>
                     <h3 className="mt-4 text-lg font-semibold tracking-tight">{p.name}</h3>
                     <p className="mt-1.5 text-sm text-muted">
-                      {ready.length ? "Ask a question. The answer comes only from the sources you tick on the left, and every fact shows the source it came from."
-                        : p.can_upload ? "Upload files or write notes on the left. Once they are read, ask questions and get answers only from them."
-                        : "No files are ready yet. Once someone adds them, ask questions here."}
+                      {ready.length ? "Ask anything. The assistant searches and reads the sources you tick on the left, cites where each fact came from, asks you when something is unclear, and can draft, compare and summarise for you."
+                        : p.can_upload ? "Upload files or write notes on the left, then ask about them. You can already chat: the assistant can draft, explain and brainstorm, and says when something isn't from your sources."
+                        : "No files are ready yet. You can still chat; answers about this project need its files."}
                     </p>
+                    {!readOnly && <Starters onPick={(t) => ask(t)} items={ready.length
+                      ? ["Give me an overview of what these sources cover", "What are the key dates, deadlines and numbers?", "Turn the main procedure into a step-by-step checklist", "What questions do these sources leave unanswered?"]
+                      : ["What kinds of files work best here?", "Help me plan what to put in this project"]} />}
                   </div>
                 ) : (
-                  <div className="mx-auto max-w-3xl space-y-5">
-                    {msgs.map((m) => m.role === "user" ? (
-                      <div key={m.id} className="flex justify-end"><p className="max-w-[80%] whitespace-pre-wrap rounded-2xl rounded-br-md bg-ink px-4 py-2.5 text-sm text-white">{m.content}</p></div>
-                    ) : (
-                      <div key={m.id}>
-                        <div className="rounded-2xl rounded-bl-md border border-line bg-subtle px-4 py-3 text-sm leading-relaxed"><Answer text={m.content} cites={m.citations} onCite={(c) => setOpen({ id: c.source_id, snippet: c.snippet })} /></div>
-                        {m.citations.length > 0 && <div className="mt-2 flex flex-wrap gap-1.5">
-                          {m.citations.map((c) => (
-                            <button key={c.n} onClick={() => setOpen({ id: c.source_id, snippet: c.snippet })} title={c.snippet.slice(0, 300)} className="flex max-w-[260px] items-center gap-1.5 rounded-full border border-line bg-white px-2.5 py-1 text-xs hover:border-neutral-400">
-                              <span className="flex size-4 shrink-0 items-center justify-center rounded-full bg-ink text-[10px] font-semibold text-white">{c.n}</span>
-                              <span className="truncate">{c.title}</span>
-                            </button>
-                          ))}
-                        </div>}
-                      </div>
-                    ))}
-                    {asking && <p className="flex items-center gap-2 text-sm text-muted"><Loader2 className="size-4 animate-spin" /> Searching {picked.length} {picked.length === 1 ? "source" : "sources"}…</p>}
+                  <>
+                    <Thread msgs={msgs} busy={asking} readOnly={readOnly} onSend={(t, r) => ask(t, r)} onCite={(c) => setOpen({ id: c.source_id, snippet: c.snippet })}
+                      onSaveNote={p.can_upload ? saveAsNote : undefined} />
                     <div ref={end} />
-                  </div>
+                  </>
                 )}
               </div>
               <div className="border-t border-line p-4">
-                <div className="mx-auto max-w-3xl">
+                <div>
                   {readOnly ? (
                     <p className="flex items-center gap-2 rounded-[10px] border border-amber-200 bg-amber-50 px-3 py-2.5 text-xs text-amber-900">
                       <Eye className="size-3.5 shrink-0" /> Read-only: this is {chat?.by}&apos;s chat.
                       <button className="ml-auto font-medium underline" onClick={newChat}>Start your own</button>
                     </p>
                   ) : (
-                    <>
-                      <div className="flex items-end gap-2 rounded-2xl border border-line bg-white p-2 focus-within:border-neutral-400">
-                        <textarea rows={1} value={question} onChange={(e) => setQuestion(e.target.value)} placeholder={ready.length ? "Ask this project's files a question" : "No source is ready yet"}
-                          onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); ask(); } }}
-                          className="max-h-40 min-h-9 flex-1 resize-none bg-transparent px-2 py-1.5 text-sm outline-none placeholder:text-neutral-400" />
-                        <Button variant="primary" busy={asking} disabled={!question.trim()} onClick={ask} aria-label="Ask"><Send className="size-4" /></Button>
-                      </div>
-                      <p className="mt-1.5 px-1 text-xs text-muted">
-                        {!ready.length ? "No source is ready yet." : picked.length === ready.length ? `Answering from all ${ready.length} ${ready.length === 1 ? "source" : "sources"}.` : `Answering from ${picked.length} of ${ready.length} sources: ${picked.slice(0, 3).map((s) => s.title).join(", ")}${picked.length > 3 ? "…" : ""}`}
-                      </p>
-                    </>
+                    <Composer value={question} onChange={setQuestion} onSend={() => ask()} onStop={stop} busy={asking}
+                      placeholder={ready.length ? "Ask, or tell it what to do with these sources" : "Message the assistant"}
+                      onAttach={p.can_upload ? () => file.current?.click() : undefined} attachBusy={uploading > 0}
+                      footer={!ready.length ? "No source is ready yet" : picked.length === ready.length ? `Using all ${ready.length} ${ready.length === 1 ? "source" : "sources"}` : `Using ${picked.length} of ${ready.length}: ${picked.slice(0, 3).map((s) => s.title).join(", ")}${picked.length > 3 ? "…" : ""}`} />
                   )}
                 </div>
               </div>

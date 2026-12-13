@@ -1,11 +1,12 @@
 "use client";
-import { ArrowLeft, Briefcase, Check, ChevronDown, Loader2, MessageSquarePlus, Send, Trash2, UserRound, Users } from "lucide-react";
+import { ArrowLeft, Briefcase, Check, ChevronDown, MessageSquarePlus, Trash2, UserRound, Users } from "lucide-react";
 import Link from "next/link";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api, useApi } from "@/lib/api";
 import { Avatar, Button, ErrorNote, Loading, Modal, ToastProvider, useToast } from "@/components/ui";
 import { ago, cn } from "@/lib/utils";
-import { Answer, type Cite } from "../answer";
+import { type Cite } from "../answer";
+import { Composer, Starters, Thread, useAssistant, type Msg } from "../assistant";
 import { Bar, PK_OFF, type Me } from "../bar";
 
 /* Team KB: ask about the Personal KB work of one dev team member, a role group, or everyone. Answers come from every
@@ -14,7 +15,6 @@ import { Bar, PK_OFF, type Me } from "../bar";
 
 type Person = { id: number; name: string; team_role: "member" | "manager" };
 type TeamChat = { id: number; title: string; about: string; label: string; updated_at: string };
-type Msg = { id: number; role: "user" | "assistant"; content: string; citations: Cite[] };
 
 const T = "/api/personal/team";
 const NOT_TEAM = "Team KB is for the dev team.";
@@ -34,17 +34,22 @@ function Team() {
   const [about, setAbout] = useState("everyone");
   const scope = useApi<{ projects: number; files: number }>(people.data ? `${T}/scope?about=${encodeURIComponent(about)}` : null);
   const [chat, setChat] = useState<TeamChat | null>(null);        // the chat on screen; null: a new one
-  const [msgs, setMsgs] = useState<Msg[]>([]);
   const [question, setQuestion] = useState("");
-  const [asking, setAsking] = useState(false);
   const [cite, setCite] = useState<Cite | null>(null);
   const end = useRef<HTMLDivElement>(null);
-  useEffect(() => { end.current?.scrollIntoView({ behavior: "smooth" }); }, [msgs.length, asking]);
+  const atBottom = useRef(true);
+  const chatId = chat?.id ?? null;
+  const body = useCallback(() => ({ about, chat_id: chatId }), [about, chatId]);
+  const onChatSaved = useCallback((c: TeamChat) => { setChat(c); chats.reload(); }, [chats.reload]); // eslint-disable-line react-hooks/exhaustive-deps
+  const onError = useCallback((msg: string, q: string) => { toast(msg, true); setQuestion((cur) => cur || q); }, [toast]);
+  const { msgs, setMsgs, busy: asking, send, stop } = useAssistant<TeamChat>({ url: `${T}/chat`, body, onChat: onChatSaved, onError });
+  useEffect(() => { if (atBottom.current) end.current?.scrollIntoView({ block: "end" }); }, [msgs]);
 
   const loadChat = async (cid: number) => {
     if (asking) return;
     try {
       const c = await api<TeamChat & { messages: Msg[] }>(`${T}/chats/${cid}`);
+      atBottom.current = true;
       setChat(c); setMsgs(c.messages); setAbout(c.about);
     } catch (e) { toast((e as Error).message, true); }
   };
@@ -53,15 +58,12 @@ function Team() {
     if (!window.confirm("Delete this chat? This cannot be undone.")) return;
     try { await api(`${T}/chats/${cid}`, { method: "DELETE" }); if (cid === chat?.id) newChat(); chats.reload(); } catch (e) { toast((e as Error).message, true); }
   };
-  const ask = async () => {
-    const q = question.trim();
+  const ask = (text?: string, replaceFrom?: number) => {
+    const q = (text ?? question).trim();
     if (!q || asking) return;
-    setQuestion(""); setAsking(true);
-    setMsgs((m) => [...m, { id: -Date.now(), role: "user", content: q, citations: [] }]);
-    try {
-      const r = await api<{ chat: TeamChat; message: Msg }>(`${T}/ask`, { body: { about, question: q, chat_id: chat?.id ?? null } });
-      setChat(r.chat); setMsgs((m) => [...m, r.message]); chats.reload();
-    } catch (e) { toast((e as Error).message, true); setMsgs((m) => m.slice(0, -1)); setQuestion(q); } finally { setAsking(false); }
+    if (text === undefined) setQuestion("");
+    atBottom.current = true;
+    send(q, replaceFrom);
   };
 
   const who = about.startsWith("user:") ? people.data?.find((p) => `user:${p.id}` === about)?.name : GROUPS.find(([v]) => v === about)?.[1];
@@ -122,43 +124,28 @@ function Team() {
               </span>
             </div>
 
-            <div className="scroll-thin min-h-0 flex-1 overflow-y-auto px-5 py-5">
+            <div className="scroll-thin min-h-0 flex-1 overflow-y-auto px-5 py-6"
+              onScroll={(e) => { const t = e.currentTarget; atBottom.current = t.scrollHeight - t.scrollTop - t.clientHeight < 80; }}>
               {msgs.length === 0 ? (
-                <div className="mx-auto max-w-lg pt-16 text-center">
+                <div className="mx-auto max-w-xl pt-12 text-center">
                   <div className="mx-auto flex size-11 items-center justify-center rounded-2xl bg-ink text-white"><Users className="size-5" /></div>
                   <h3 className="mt-4 text-lg font-semibold tracking-tight">Team KB</h3>
-                  <p className="mt-1.5 text-sm text-muted">Ask about the work of {who ?? "the dev team"}. Answers come from their Personal KB projects, private ones included, and every fact shows who added the file it came from.</p>
+                  <p className="mt-1.5 text-sm text-muted">Ask about the work of {who ?? "the dev team"}. The assistant searches and reads their Personal KB projects, private ones included, shows who added each file it cites, and asks you when a question is unclear.</p>
+                  <Starters onPick={(t) => ask(t)} items={[`What ${about.startsWith("user:") && who ? `is ${who}` : "is the team"} working on right now?`, "Which projects mention deadlines or open issues?",
+                    "Summarise the most recently updated files", "Who has worked on something like this before?"]} />
                 </div>
               ) : (
-                <div className="mx-auto max-w-3xl space-y-5">
-                  {msgs.map((m) => m.role === "user" ? (
-                    <div key={m.id} className="flex justify-end"><p className="max-w-[80%] whitespace-pre-wrap rounded-2xl rounded-br-md bg-ink px-4 py-2.5 text-sm text-white">{m.content}</p></div>
-                  ) : (
-                    <div key={m.id}>
-                      <div className="rounded-2xl rounded-bl-md border border-line bg-subtle px-4 py-3 text-sm leading-relaxed"><Answer text={m.content} cites={m.citations} onCite={setCite} /></div>
-                      {m.citations.length > 0 && <div className="mt-2 flex flex-wrap gap-1.5">
-                        {m.citations.map((c) => (
-                          <button key={c.n} onClick={() => setCite(c)} title={c.snippet.slice(0, 300)} className="flex max-w-[340px] items-center gap-1.5 rounded-full border border-line bg-white px-2.5 py-1 text-xs hover:border-neutral-400">
-                            <span className="flex size-4 shrink-0 items-center justify-center rounded-full bg-ink text-[10px] font-semibold text-white">{c.n}</span>
-                            <span className="truncate">{c.title}<span className="text-muted"> · added by {c.by} · {c.project}</span></span>
-                          </button>
-                        ))}
-                      </div>}
-                    </div>
-                  ))}
-                  {asking && <p className="flex items-center gap-2 text-sm text-muted"><Loader2 className="size-4 animate-spin" /> Searching {who}&apos;s work…</p>}
+                <>
+                  <Thread msgs={msgs} busy={asking} onSend={(t, r) => ask(t, r)} onCite={setCite}
+                    citeExtra={(c) => <span className="text-muted"> · added by {c.by} · {c.project}</span>} />
                   <div ref={end} />
-                </div>
+                </>
               )}
             </div>
 
             <div className="border-t border-line p-4">
-              <div className="mx-auto flex max-w-3xl items-end gap-2 rounded-2xl border border-line bg-white p-2 focus-within:border-neutral-400">
-                <textarea rows={1} value={question} onChange={(e) => setQuestion(e.target.value)} placeholder={`Ask about ${who ?? "the dev team"}'s work`} aria-label="Question"
-                  onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); ask(); } }}
-                  className="max-h-40 min-h-9 flex-1 resize-none bg-transparent px-2 py-1.5 text-sm outline-none placeholder:text-neutral-400" />
-                <Button variant="primary" busy={asking} disabled={!question.trim()} onClick={ask} aria-label="Ask"><Send className="size-4" /></Button>
-              </div>
+              <Composer value={question} onChange={setQuestion} onSend={() => ask()} onStop={stop} busy={asking} placeholder={`Ask about ${who ?? "the dev team"}'s work`}
+                footer={scope.data ? `${scope.data.projects} ${scope.data.projects === 1 ? "project" : "projects"} · ${scope.data.files} files` : undefined} />
             </div>
           </section>
         </div>
