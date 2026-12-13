@@ -1,0 +1,534 @@
+"""How Claude reaches Orbit.
+
+- The connector: a remote MCP server at /mcp (Streamable HTTP, stateless, JSON responses). claude.ai and Claude Desktop
+  sign in with OAuth 2.1 (dynamic client registration + PKCE; the person approves on Orbit's own page). Claude Code
+  sends a personal access token. Both are Bearer tokens on every request.
+- Claude Code sync: a hook script (served at /api/orbit/hook/script) posts a trimmed transcript when a session ends or is
+  compacted, only for folders the person turned on, and asks for "where you left off" when a session starts.
+
+Behind nginx the API lives under a path (/kb-curation-api), so every URL Orbit hands out is built from
+KB_PUBLIC_API_BASE / KB_PUBLIC_WEB_BASE.
+"""
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+import secrets
+from datetime import timedelta
+from urllib.parse import urlencode, urlsplit
+
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi.responses import JSONResponse, PlainTextResponse, RedirectResponse
+from pydantic import BaseModel
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from . import ai, orbit_ai, work_core as core, work_tools as tools
+from .config import PUBLIC_API_BASE, PUBLIC_WEB_BASE, WEB_ORIGIN
+from .db import get_db
+from .models import User, now
+from .work_models import OrbitFolder, OrbitOAuthClient, OrbitOAuthCode, OrbitSession, OrbitToken
+from .personal import pk_user
+
+router = APIRouter()               # /mcp, /.well-known/*, /oauth/*  (outside /api, as OAuth clients expect)
+api = APIRouter(prefix="/api/orbit")
+ACCESS_LIFE, REFRESH_LIFE = timedelta(days=1), timedelta(days=90)
+PROTOCOLS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
+
+
+def api_base() -> str:
+    return (PUBLIC_API_BASE or "http://localhost:8010").rstrip("/")
+
+
+def web_base() -> str:
+    return (PUBLIC_WEB_BASE or WEB_ORIGIN).rstrip("/")
+
+
+def _hash(raw: str) -> str:
+    return hashlib.sha256(raw.encode()).hexdigest()
+
+
+def issue(db: Session, user: User, kind: str, name: str = "", client_id: str | None = None) -> tuple[str, OrbitToken]:
+    raw = {"personal": "orb_", "access": "orba_", "refresh": "orbr_"}[kind] + secrets.token_urlsafe(32)
+    life = {"access": ACCESS_LIFE, "refresh": REFRESH_LIFE}.get(kind)
+    t = OrbitToken(user_id=user.id, kind=kind, name=name[:80], token_hash=_hash(raw), prefix=raw[:10], client_id=client_id,
+                   expires_at=now() + life if life else None)
+    db.add(t)
+    db.flush()
+    return raw, t
+
+
+def _bearer(request: Request) -> str | None:
+    h = request.headers.get("authorization") or ""
+    return h[7:].strip() if h.lower().startswith("bearer ") else None
+
+
+def _challenge() -> dict:
+    return {"WWW-Authenticate": f'Bearer realm="orbit", resource_metadata="{api_base()}/.well-known/oauth-protected-resource/mcp"'}
+
+
+def token_user(request: Request, db: Session = Depends(get_db)) -> User:
+    """The person behind the Bearer token (personal or OAuth access). 401 with the OAuth hint otherwise."""
+    raw = _bearer(request)
+    t = db.scalar(select(OrbitToken).where(OrbitToken.token_hash == _hash(raw))) if raw else None
+    if not t or t.revoked or t.kind == "refresh" or (t.expires_at and t.expires_at < now()):
+        raise HTTPException(401, "Sign in to Orbit, or send an Orbit token.", headers=_challenge())
+    user = db.get(User, t.user_id)
+    if not user or not (user.is_admin or user.personal_kb):
+        raise HTTPException(403, "Orbit is not turned on for this account.")
+    if not t.last_used_at or (now() - t.last_used_at).total_seconds() > 300:
+        t.last_used_at = now()
+        db.commit()
+    request.state.orbit_token = t
+    return user
+
+
+# ── MCP ───────────────────────────────────────────────────────────────────────
+
+INSTRUCTIONS = ("Orbit is this person's work tracker (Worklog) and work map: projects with keys (KBC), issues (KBC-12), sprints, "
+                "comments, time logged, and where each project was left off. For 'what am I working on' use orbit_my_work; to create or "
+                "change issues (also for teammates) use orbit_create_issue / orbit_update_issue. At the start of a task, call "
+                "orbit_where_left_off. When the person says what they did, or a piece of work ends, call orbit_log_work.")
+
+
+def _rpc_error(id_, code: int, msg: str) -> dict:
+    return {"jsonrpc": "2.0", "id": id_, "error": {"code": code, "message": msg}}
+
+
+def _handle(db: Session, user: User, via: str, msg: dict) -> dict | None:
+    if not isinstance(msg, dict) or msg.get("jsonrpc") != "2.0" or not isinstance(msg.get("method"), str):
+        return _rpc_error(msg.get("id") if isinstance(msg, dict) else None, -32600, "Invalid request")
+    method, id_, params = msg["method"], msg.get("id"), msg.get("params") or {}
+    if id_ is None:                                            # a notification: nothing to answer
+        return None
+    if method == "initialize":
+        want = params.get("protocolVersion")
+        return {"jsonrpc": "2.0", "id": id_, "result": {
+            "protocolVersion": want if want in PROTOCOLS else PROTOCOLS[1],
+            "capabilities": {"tools": {"listChanged": False}},
+            "serverInfo": {"name": "orbit", "title": "Orbit", "version": "1.0.0"},
+            "instructions": INSTRUCTIONS}}
+    if method == "ping":
+        return {"jsonrpc": "2.0", "id": id_, "result": {}}
+    if method == "tools/list":
+        return {"jsonrpc": "2.0", "id": id_, "result": {"tools": [
+            t.schema() | {"title": t.name.replace("orbit_", "").replace("_", " ").capitalize(),
+                          "annotations": {"readOnlyHint": not t.writes, "destructiveHint": False, "openWorldHint": False}} for t in tools.TOOLS]}}
+    if method == "tools/call":
+        name, args = params.get("name"), params.get("arguments") or {}
+        if name not in tools.BY_NAME:
+            return _rpc_error(id_, -32602, f"Unknown tool: {name}")
+        ctx = core.Ctx(user, origin="connector", via=via)
+        try:
+            text, err = tools.call(db, ctx, name, args if isinstance(args, dict) else {})
+        except ai.AIError as e:
+            text, err = f"Orbit's AI is unavailable: {e}", True
+        return {"jsonrpc": "2.0", "id": id_, "result": {"content": [{"type": "text", "text": text}], "isError": err}}
+    if method in ("resources/list", "prompts/list"):
+        return {"jsonrpc": "2.0", "id": id_, "result": {"resources" if method.startswith("resources") else "prompts": []}}
+    return _rpc_error(id_, -32601, f"Method not found: {method}")
+
+
+@router.post("/mcp")
+async def mcp(request: Request, user: User = Depends(token_user), db: Session = Depends(get_db)):
+    try:
+        body = await request.json()
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        return JSONResponse(_rpc_error(None, -32700, "Parse error"), status_code=400)
+    t = getattr(request.state, "orbit_token", None)
+    via = "Claude Code" if t and t.kind == "personal" else "Claude"
+    ua = (request.headers.get("user-agent") or "").lower()
+    if "claude-code" in ua or "claude code" in ua:
+        via = "Claude Code"
+    batch = body if isinstance(body, list) else [body]
+    out = [r for r in (_handle(db, user, via, m) for m in batch) if r is not None]
+    headers = {"MCP-Protocol-Version": request.headers.get("mcp-protocol-version") or PROTOCOLS[1]}
+    if not out:
+        return Response(status_code=202, headers=headers)
+    return JSONResponse(out if isinstance(body, list) else out[0], headers=headers)
+
+
+@router.get("/mcp")
+def mcp_get():
+    return Response(status_code=405, headers={"Allow": "POST"})
+
+
+@router.delete("/mcp")
+def mcp_delete():
+    return Response(status_code=405, headers={"Allow": "POST"})
+
+
+# ── OAuth 2.1 for claude.ai / Claude Desktop ──────────────────────────────────
+
+def _resource_meta():
+    return {"resource": f"{api_base()}/mcp", "authorization_servers": [api_base()], "bearer_methods_supported": ["header"],
+            "scopes_supported": ["orbit"], "resource_name": "Orbit"}
+
+
+def _server_meta():
+    b = api_base()
+    return {"issuer": b, "authorization_endpoint": f"{b}/oauth/authorize", "token_endpoint": f"{b}/oauth/token",
+            "registration_endpoint": f"{b}/oauth/register", "revocation_endpoint": f"{b}/oauth/revoke",
+            "response_types_supported": ["code"], "grant_types_supported": ["authorization_code", "refresh_token"],
+            "code_challenge_methods_supported": ["S256"], "token_endpoint_auth_methods_supported": ["none"], "scopes_supported": ["orbit"],
+            "subject_types_supported": ["public"], "id_token_signing_alg_values_supported": ["none"]}
+
+
+@router.get("/.well-known/oauth-protected-resource")
+@router.get("/.well-known/oauth-protected-resource/mcp")
+def protected_resource():
+    return _resource_meta()
+
+
+@router.get("/.well-known/oauth-authorization-server")
+@router.get("/.well-known/openid-configuration")
+def authorization_server():
+    return _server_meta()
+
+
+def _redirect_ok(uri: str) -> bool:
+    try:
+        u = urlsplit(uri)
+    except ValueError:
+        return False
+    return (u.scheme == "https" and bool(u.netloc)) or (u.scheme == "http" and u.hostname in ("localhost", "127.0.0.1", "::1"))
+
+
+@router.post("/oauth/register")
+async def register(request: Request, db: Session = Depends(get_db)):
+    try:
+        b = await request.json()
+    except json.JSONDecodeError:
+        raise HTTPException(400, "Expected JSON")
+    uris = b.get("redirect_uris") if isinstance(b, dict) else None
+    if not isinstance(uris, list) or not uris or not all(isinstance(u, str) and _redirect_ok(u) for u in uris):
+        return JSONResponse({"error": "invalid_redirect_uri", "error_description": "redirect_uris must be https (or http on localhost)"}, 400)
+    if (db.scalar(select(func.count()).select_from(OrbitOAuthClient)) or 0) > 5000:
+        return JSONResponse({"error": "invalid_client_metadata", "error_description": "Too many clients"}, 400)
+    c = OrbitOAuthClient(client_id="orbc_" + secrets.token_urlsafe(16), name=str(b.get("client_name") or "")[:200], redirect_uris=uris[:10])
+    db.add(c)
+    db.commit()
+    return JSONResponse({"client_id": c.client_id, "client_id_issued_at": int(c.created_at.timestamp()), "client_name": c.name,
+                         "redirect_uris": c.redirect_uris, "token_endpoint_auth_method": "none",
+                         "grant_types": ["authorization_code", "refresh_token"], "response_types": ["code"]}, 201)
+
+
+def _client(db: Session, client_id: str, redirect_uri: str) -> OrbitOAuthClient | None:
+    c = db.get(OrbitOAuthClient, client_id or "")
+    return c if c and redirect_uri in (c.redirect_uris or []) else None
+
+
+@router.get("/oauth/authorize")
+def authorize(request: Request, db: Session = Depends(get_db)):
+    """Check the request, then send the browser to Orbit's own page, where the signed-in person approves it."""
+    q = dict(request.query_params)
+    c = _client(db, q.get("client_id", ""), q.get("redirect_uri", ""))
+    if c is None:
+        return PlainTextResponse("Unknown client or redirect address.", 400)
+    bad = None
+    if q.get("response_type") != "code":
+        bad = "unsupported_response_type"
+    elif not q.get("code_challenge") or q.get("code_challenge_method", "S256") != "S256":
+        bad = "invalid_request"
+    if bad:
+        return RedirectResponse(f"{q['redirect_uri']}?{urlencode({'error': bad, 'state': q.get('state', '')})}", 302)
+    keep = {k: q[k] for k in ("client_id", "redirect_uri", "code_challenge", "state", "scope") if k in q}
+    return RedirectResponse(f"{web_base()}/orbit/authorize?{urlencode(keep)}", 302)
+
+
+class ApproveIn(BaseModel):
+    client_id: str
+    redirect_uri: str
+    code_challenge: str
+    state: str = ""
+    approve: bool = True
+
+
+@api.get("/oauth/client")
+def oauth_client(client_id: str, redirect_uri: str, user: User = Depends(pk_user), db: Session = Depends(get_db)):
+    c = _client(db, client_id, redirect_uri)
+    if c is None:
+        raise HTTPException(400, "This sign-in link isn't valid any more. Start again from Claude.")
+    return {"name": c.name or "An app", "host": urlsplit(redirect_uri).hostname, "user": user.name}
+
+
+@api.post("/oauth/approve")
+def approve(b: ApproveIn, user: User = Depends(pk_user), db: Session = Depends(get_db)):
+    c = _client(db, b.client_id, b.redirect_uri)
+    if c is None:
+        raise HTTPException(400, "This sign-in link isn't valid any more. Start again from Claude.")
+    if not b.approve:
+        return {"redirect": f"{b.redirect_uri}?{urlencode({'error': 'access_denied', 'state': b.state})}"}
+    code = secrets.token_urlsafe(32)
+    db.add(OrbitOAuthCode(code_hash=_hash(code), client_id=c.client_id, user_id=user.id, redirect_uri=b.redirect_uri,
+                          challenge=b.code_challenge, expires_at=now() + timedelta(minutes=10)))
+    db.commit()
+    return {"redirect": f"{b.redirect_uri}?{urlencode({'code': code, 'state': b.state})}"}
+
+
+def _token_error(err: str, desc: str = "") -> JSONResponse:
+    return JSONResponse({"error": err, "error_description": desc}, 400, headers={"Cache-Control": "no-store"})
+
+
+def _pair(db: Session, user: User, c: OrbitOAuthClient) -> JSONResponse:
+    access, _ = issue(db, user, "access", c.name or "Claude", c.client_id)
+    refresh, _ = issue(db, user, "refresh", c.name or "Claude", c.client_id)
+    db.commit()
+    return JSONResponse({"access_token": access, "token_type": "Bearer", "expires_in": int(ACCESS_LIFE.total_seconds()),
+                         "refresh_token": refresh, "scope": "orbit"}, headers={"Cache-Control": "no-store", "Pragma": "no-cache"})
+
+
+@router.post("/oauth/token")
+async def token(request: Request, db: Session = Depends(get_db)):
+    ct = request.headers.get("content-type") or ""
+    f = dict(await request.form()) if "form" in ct else (await request.json() if "json" in ct else {})
+    grant = f.get("grant_type")
+    c = db.get(OrbitOAuthClient, str(f.get("client_id") or ""))
+    if c is None:
+        return _token_error("invalid_client", "Unknown client")
+    if grant == "authorization_code":
+        row = db.get(OrbitOAuthCode, _hash(str(f.get("code") or "")))
+        if row is None or row.client_id != c.client_id or row.expires_at < now() or row.redirect_uri != f.get("redirect_uri"):
+            return _token_error("invalid_grant", "The code is wrong or expired")
+        verifier = str(f.get("code_verifier") or "")
+        expect = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
+        db.delete(row)                                         # a code works once
+        db.commit()
+        if not verifier or not secrets.compare_digest(expect, row.challenge):
+            return _token_error("invalid_grant", "PKCE check failed")
+        return _pair(db, db.get(User, row.user_id), c)
+    if grant == "refresh_token":
+        t = db.scalar(select(OrbitToken).where(OrbitToken.token_hash == _hash(str(f.get("refresh_token") or "")), OrbitToken.kind == "refresh"))
+        if t is None or t.revoked or t.client_id != c.client_id or (t.expires_at and t.expires_at < now()):
+            return _token_error("invalid_grant", "The refresh token is wrong or expired")
+        t.revoked = True                                       # rotate
+        for old in db.scalars(select(OrbitToken).where(OrbitToken.user_id == t.user_id, OrbitToken.client_id == c.client_id,
+                                                        OrbitToken.kind == "access", OrbitToken.revoked.is_(False))):
+            old.revoked = True
+        return _pair(db, db.get(User, t.user_id), c)
+    return _token_error("unsupported_grant_type")
+
+
+@router.post("/oauth/revoke")
+async def revoke(request: Request, db: Session = Depends(get_db)):
+    f = dict(await request.form())
+    t = db.scalar(select(OrbitToken).where(OrbitToken.token_hash == _hash(str(f.get("token") or ""))))
+    if t:
+        t.revoked = True
+        db.commit()
+    return Response(status_code=200)
+
+
+# ── Claude Code sync ──────────────────────────────────────────────────────────
+
+class HookIn(BaseModel):
+    session_id: str
+    cwd: str
+    event: str = ""
+    transcript: str = ""
+    title: str = ""
+    started_at: str | None = None
+
+
+class StartIn(BaseModel):
+    cwd: str
+
+
+@api.post("/hook/claude-code")
+def hook(b: HookIn, user: User = Depends(token_user), db: Session = Depends(get_db)):
+    """A Claude Code session ended, was compacted, or went on a while. Kept and read only for folders with sync on."""
+    path = b.cwd.strip()[:1000]
+    if not path or not b.session_id:
+        raise HTTPException(400, "cwd and session_id are needed")
+    f = core.folder_for(db, user, path)
+    s = db.scalar(select(OrbitSession).where(OrbitSession.user_id == user.id, OrbitSession.origin == "claude_code",
+                                             OrbitSession.external_id == b.session_id[:200]))
+    if s is None and b.event in ("SessionEnd", "PreCompact", "Stop"):
+        f.sessions += 1
+    if not f.sync:
+        db.commit()
+        return {"synced": False, "message": f"{path} isn't synced to Orbit. Turn it on in Orbit → Connect Claude."}
+    text = b.transcript[-400_000:]
+    if s is None:
+        s = OrbitSession(user_id=user.id, origin="claude_code", external_id=b.session_id[:200], folder=path, title=b.title[:300],
+                         status="new", project_id=f.project_id, started_at=_ts(b.started_at))
+        db.add(s)
+    if len(text) > len(s.text or ""):
+        s.text, s.updated_at = text, now()
+        if s.status in ("applied", "nothing", "error"):
+            s.status = "new"
+    s.title = s.title or b.title[:300]
+    db.commit()
+    fresh = len(s.text) - s.read_upto
+    if ai.enabled() and (fresh >= 2000 or (b.event in ("SessionEnd", "PreCompact") and fresh >= 200)):
+        orbit_ai.queue_session(s.id)
+    return {"synced": True, "session": s.id}
+
+
+@api.post("/hook/claude-code/start")
+def hook_start(b: StartIn, user: User = Depends(token_user), db: Session = Depends(get_db)):
+    """A session is starting in this folder: hand Claude where its project was left off and what is open."""
+    f = db.scalar(select(OrbitFolder).where(OrbitFolder.user_id == user.id, OrbitFolder.path == b.cwd.strip()))
+    if not f or not f.sync or not f.project_id:
+        return {"context": ""}
+    try:
+        md = core.memory(db, user, f.project_id)
+    except HTTPException:
+        return {"context": ""}
+    return {"context": "Context from Orbit / Worklog (this folder's project; keep it in mind. If the Orbit connector is available, "
+                       "update issues with orbit_update_issue and log progress with orbit_log_work):\n\n" + md}
+
+
+def _ts(v):
+    from datetime import datetime
+    try:
+        return datetime.fromisoformat(str(v).replace("Z", "+00:00")) if v else None
+    except ValueError:
+        return None
+
+
+@api.get("/hook/script", response_class=PlainTextResponse)
+def hook_script():
+    return HOOK_SCRIPT
+
+
+@api.get("/hook/install.sh", response_class=PlainTextResponse)
+def install_script():
+    return INSTALL.replace("__API__", api_base())
+
+
+HOOK_SCRIPT = r'''#!/usr/bin/env python3
+"""Orbit sync for Claude Code (installed by Orbit → Connect Claude).
+
+Claude Code runs this on SessionStart, Stop, PreCompact and SessionEnd. It sends Orbit the conversation's text (what
+you and Claude wrote, plus which tools touched which files; never tool output or file contents), and only Orbit decides
+whether to keep it: folders you have not turned on in Orbit are not stored. On SessionStart it asks Orbit where this
+folder's work was left off and hands that to Claude. It never blocks Claude: any problem is ignored.
+Config: ~/.config/orbit/config.json {"url": ..., "token": ...}
+"""
+import json, os, sys, time, urllib.request
+
+HOME = os.path.expanduser("~/.config/orbit")
+STATE = os.path.join(HOME, "state.json")
+THROTTLE = 20 * 60          # on Stop (after each reply), send at most every 20 minutes per session
+
+
+def post(cfg, path, body, timeout=10):
+    req = urllib.request.Request(cfg["url"].rstrip("/") + path, data=json.dumps(body).encode(), method="POST",
+                                 headers={"Content-Type": "application/json", "Authorization": "Bearer " + cfg["token"],
+                                          "User-Agent": "orbit-claude-code-hook/1"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return json.loads(r.read() or b"{}")
+
+
+def condense(path):
+    out, title, started = [], "", None
+    with open(path, encoding="utf-8", errors="replace") as f:
+        for line in f:
+            try:
+                e = json.loads(line)
+            except ValueError:
+                continue
+            if e.get("isSidechain") or e.get("type") not in ("user", "assistant"):
+                continue
+            started = started or e.get("timestamp")
+            msg = e.get("message") or {}
+            content = msg.get("content")
+            if isinstance(content, str):
+                blocks = [{"type": "text", "text": content}]
+            else:
+                blocks = content if isinstance(content, list) else []
+            for b in blocks:
+                if not isinstance(b, dict):
+                    continue
+                if b.get("type") == "text" and b.get("text", "").strip():
+                    t = b["text"].strip()
+                    if e["type"] == "user" and (t.startswith("<command-") or t.startswith("<local-command") or t.startswith("<system-reminder")):
+                        continue
+                    who = "Person" if e["type"] == "user" else "Claude"
+                    out.append(f"{who}: {t[:6000]}")
+                    if who == "Person" and not title:
+                        title = t.splitlines()[0][:120]
+                elif b.get("type") == "tool_use":
+                    inp = b.get("input") or {}
+                    target = inp.get("file_path") or inp.get("path") or inp.get("notebook_path") or inp.get("pattern") or ""
+                    out.append(f"[Claude used {b.get('name')}{' on ' + str(target)[:200] if target else ''}]")
+    return "\n\n".join(out), title, started
+
+
+def main():
+    try:
+        event = json.load(sys.stdin)
+        with open(os.path.join(HOME, "config.json")) as f:
+            cfg = json.load(f)
+        name, cwd, sid = event.get("hook_event_name", ""), event.get("cwd") or os.getcwd(), event.get("session_id", "")
+        if name == "SessionStart":
+            ctx = post(cfg, "/api/orbit/hook/claude-code/start", {"cwd": cwd}, timeout=5).get("context")
+            if ctx:
+                print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": ctx}}))
+            return
+        if name == "Stop":
+            try:
+                with open(STATE) as f:
+                    state = json.load(f)
+            except (OSError, ValueError):
+                state = {}
+            if time.time() - state.get(sid, 0) < THROTTLE:
+                return
+            state = {k: v for k, v in state.items() if time.time() - v < 7 * 86400}
+            state[sid] = time.time()
+            with open(STATE, "w") as f:
+                json.dump(state, f)
+        path = event.get("transcript_path")
+        if not path or not os.path.exists(path):
+            return
+        text, title, started = condense(path)
+        if text:
+            post(cfg, "/api/orbit/hook/claude-code", {"session_id": sid, "cwd": cwd, "event": name, "transcript": text[-400000:],
+                                                      "title": title, "started_at": started}, timeout=20)
+    except Exception:
+        pass
+
+
+if __name__ == "__main__":
+    main()
+'''
+
+INSTALL = r'''#!/usr/bin/env bash
+# Orbit for Claude Code: installs the sync hook and the Orbit connector for this user.
+# Usage: ORBIT_TOKEN=orb_... bash install.sh
+set -euo pipefail
+API="__API__"
+: "${ORBIT_TOKEN:?Set ORBIT_TOKEN to a token from Orbit → Connect Claude}"
+DIR="$HOME/.config/orbit"
+mkdir -p "$DIR" && chmod 700 "$DIR"
+umask 077
+printf '{"url": "%s", "token": "%s"}\n' "$API" "$ORBIT_TOKEN" > "$DIR/config.json"
+curl -fsSL "$API/api/orbit/hook/script" -o "$DIR/orbit_hook.py"
+python3 - "$DIR/orbit_hook.py" <<'PY'
+import json, os, shutil, sys, time
+hook = sys.argv[1]
+path = os.path.expanduser("~/.claude/settings.json")
+os.makedirs(os.path.dirname(path), exist_ok=True)
+cfg = {}
+if os.path.exists(path):
+    shutil.copy(path, f"{path}.bak-orbit-{int(time.time())}")
+    with open(path) as f:
+        cfg = json.load(f)
+cmd = f"python3 {hook}"
+hooks = cfg.setdefault("hooks", {})
+for event, timeout in (("SessionStart", 10), ("Stop", 30), ("PreCompact", 30), ("SessionEnd", 30)):
+    groups = hooks.setdefault(event, [])
+    groups[:] = [g for g in groups if not any("orbit_hook.py" in (h.get("command") or "") for h in g.get("hooks", []))]
+    groups.append({"hooks": [{"type": "command", "command": cmd, "timeout": timeout}]})
+with open(path, "w") as f:
+    json.dump(cfg, f, indent=2)
+print("Claude Code hooks added to", path)
+PY
+if command -v claude >/dev/null 2>&1; then
+  claude mcp remove --scope user orbit >/dev/null 2>&1 || true
+  claude mcp add --scope user --transport http orbit "$API/mcp" --header "Authorization: Bearer $ORBIT_TOKEN" && echo "Orbit connector added to Claude Code"
+fi
+echo "Done. Turn on the folders you want synced in Orbit → Connect Claude (they appear after your next Claude Code session)."
+'''
