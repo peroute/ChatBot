@@ -1,5 +1,5 @@
 "use client";
-import { BookOpenCheck, ChartColumn, Check, ChevronDown, ChevronsUpDown, GitCompareArrows, Globe, History, Info, Link2, ListChecks, LogOut, Plus, Rocket, Settings, UserRound, Users, Bot as BotIcon, ExternalLink, LayoutDashboard, LayoutGrid, LifeBuoy, Lock, MessagesSquare, Waypoints } from "lucide-react";
+import { BookOpenCheck, ChartColumn, Check, ChevronDown, ChevronsUpDown, GitCompareArrows, Globe, History, Info, Link2, ListChecks, LogOut, Plus, Rocket, Settings, UserRound, Users, Bot as BotIcon, ExternalLink, LayoutDashboard, LayoutGrid, LifeBuoy, Lock, MessagesSquare, Orbit, Waypoints } from "lucide-react";
 import Link from "next/link";
 import { useParams, usePathname, useRouter } from "next/navigation";
 import { useEffect, useRef, useState, type ReactNode } from "react";
@@ -157,6 +157,11 @@ export function Shell({ children }: { children: ReactNode }) {
           )}
         </nav>
 
+        {me?.personal_kb && (
+          <Link href="/work" className={cn("mx-3 mb-0.5 flex h-8 items-center gap-2.5 rounded-lg px-2.5 text-[13px] font-medium", NAV_OFF)}>
+            <Orbit className="size-4" strokeWidth={1.8} /> Orbit &amp; Worklog
+          </Link>
+        )}
         {me?.personal_kb && (
           <Link href="/personal" className={cn("mx-3 mb-0.5 flex h-8 items-center gap-2.5 rounded-lg px-2.5 text-[13px] font-medium", NAV_OFF)}>
             <Lock className="size-4" strokeWidth={1.8} /> Personal KB

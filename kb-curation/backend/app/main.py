@@ -16,7 +16,7 @@ from pydantic import BaseModel
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.orm import Session
 
-from . import ai, categorize, cb_api, chat_test, support, chatbot_kb, docgen, gdocs, pipeline, publish, review, scope, servicenow, sn_api, personal, team
+from . import ai, categorize, cb_api, chat_test, support, chatbot_kb, docgen, gdocs, pipeline, publish, review, scope, servicenow, sn_api, personal, team, orbit_api, orbit_connect, work_api
 from .config import DATA_DIR, EXTRA_ORIGINS, WEB_ORIGIN
 from .crawler import canon
 from .db import Base, SessionLocal, engine, get_db
@@ -140,6 +140,10 @@ app.include_router(sn_api.public)   # ServiceNow: image files and the token-guar
 app.include_router(cb_api.feed)     # the live chatbot reads the published chatbot KB here, with its own token
 app.include_router(personal.router)  # Personal KB: each person's own files, notes and chat, private to them
 app.include_router(team.router)      # Team KB: the dev team asks about each other's Personal KB projects
+app.include_router(work_api.router)         # Worklog: projects, issues, sprints, board (planning/worklog.md)
+app.include_router(orbit_api.router)        # Orbit: everyone's work in one map, fed by Claude (planning/orbit.md)
+app.include_router(orbit_connect.api)       # Orbit: tokens, Claude Code sync, sign-in approval
+app.include_router(orbit_connect.router)    # Orbit: the Claude connector (/mcp) and its OAuth (/oauth, /.well-known)
 app.include_router(cb_api.router)   # Chatbot KB: the chatbot's own knowledge base, fed by published articles
 app.include_router(chat_test.router)  # "Try it in the chatbot": ask the live chatbot from an article page
 app.include_router(support.public)    # the public support site: no sign-in

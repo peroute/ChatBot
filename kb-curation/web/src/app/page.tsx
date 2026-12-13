@@ -1,5 +1,5 @@
 "use client";
-import { ArrowRight, BookOpenCheck, Bot, CheckCircle2, Globe, ListChecks, Lock, LogOut, Maximize2, Rocket } from "lucide-react";
+import { ArrowRight, BookOpenCheck, Bot, CheckCircle2, Globe, ListChecks, Lock, LogOut, Maximize2, Orbit, Rocket } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, type ReactNode } from "react";
@@ -47,6 +47,7 @@ export default function AllHome() {
           <span className="text-[15px] font-semibold tracking-tight">KB Curation</span>
           <span className="ml-2 rounded-full bg-white/10 px-2.5 py-0.5 text-xs text-neutral-300">All knowledge bases</span>
           <span className="ml-auto" />
+          {pk && <Link href="/work" className="flex items-center gap-1.5 rounded-lg px-2 py-1 text-[13px] text-neutral-300 hover:bg-white/10 hover:text-white"><Orbit className="size-3.5" /> Orbit &amp; Worklog</Link>}
           {pk && <Link href="/personal" className="flex items-center gap-1.5 rounded-lg px-2 py-1 text-[13px] text-neutral-300 hover:bg-white/10 hover:text-white"><Lock className="size-3.5" /> Personal KB</Link>}
           {d && <span className="text-[13px] text-neutral-300">{d.user}</span>}
           <button onClick={logout} className="flex items-center gap-1.5 rounded-lg px-2 py-1 text-[13px] text-neutral-300 hover:bg-white/10 hover:text-white">
@@ -82,6 +83,14 @@ export default function AllHome() {
             <SectionTitle title="Knowledge bases" sub="Where each one stands, and what waits for a person." />
             <div className="grid gap-4 [grid-template-columns:repeat(auto-fit,minmax(320px,1fr))]">
               {d.kbs.map((k) => <KbCard key={k.key} k={k} admin={d.is_admin} />)}
+              {pk && (
+                <Link href="/work" className="group flex flex-col rounded-2xl border border-line bg-white p-5 transition-colors hover:border-neutral-300">
+                  <span className="flex size-10 items-center justify-center rounded-xl bg-brand text-white"><Orbit className="size-4" /></span>
+                  <span className="mt-3 text-base font-semibold group-hover:underline">Orbit &amp; Worklog</span>
+                  <span className="mt-1 text-sm text-muted">Projects, sprints and tickets like Jira, and a live map of everyone&apos;s work that fills itself from Claude: where you left off, what to start with, who is on what.</span>
+                  <span className="mt-auto flex items-center gap-1.5 pt-4 text-[13px] font-medium">Open Orbit <ArrowRight className="size-3.5" /></span>
+                </Link>
+              )}
               {pk && (
                 <Link href="/personal" className="group flex flex-col rounded-2xl border border-dashed border-neutral-300 bg-white/60 p-5 transition-colors hover:border-neutral-400 hover:bg-white">
                   <span className="flex size-10 items-center justify-center rounded-xl bg-ink text-white"><Lock className="size-4" /></span>
