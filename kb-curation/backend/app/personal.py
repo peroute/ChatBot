@@ -682,7 +682,8 @@ def chat_dict(c: PkChat, me: User, by: str) -> dict:
 
 
 def message_dict(m: PkMessage) -> dict:
-    return {"id": m.id, "role": m.role, "content": m.content, "citations": m.citations or [], "source_ids": m.source_ids or [], "at": m.created_at}
+    return {"id": m.id, "role": m.role, "content": m.content, "citations": m.citations or [], "source_ids": m.source_ids or [], "meta": m.meta or {},
+            "at": m.created_at}
 
 
 @router.get("/projects/{pid}/chats")

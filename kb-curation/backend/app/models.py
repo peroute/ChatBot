@@ -558,6 +558,7 @@ class PkMessage(Base):
     content: Mapped[str] = mapped_column(Text)
     citations: Mapped[list] = mapped_column(JSONB, default=list)          # [{n, source_id, title, snippet}]
     source_ids: Mapped[list] = mapped_column(JSONB, default=list)         # what the question was asked of; empty = everything
+    meta: Mapped[dict] = mapped_column(JSONB, default=dict)               # assistant: {steps, thinking, ask, saved, followups} (assistant.py)
     created_at: Mapped[datetime] = mapped_column(TS, default=now)
 
 

@@ -36,7 +36,7 @@ class AIError(Exception):
 # give each part its own provider and models (ai_routing, app "kb-curation", projects keyed by these names).
 AREAS = {"categorize": "Categorize sections", "personal": "Personal KB", "scope": "Scope check", "sn_ai": "ServiceNow",
          "sn_api": "ServiceNow", "verify": "Verify articles", "pipeline": "Article pipeline", "docgen": "Documents",
-         "review": "Review", "main": "API"}
+         "review": "Review", "main": "API", "assistant": "Personal KB"}
 
 
 def _caller() -> tuple[str, str]:
@@ -193,9 +193,12 @@ def _ask_openai(name: str, system: str, messages: list[dict], max_tokens: int, t
 
 
 def ask(system: str, messages: list[dict], kind: str = "main", max_tokens: int = 8000, timeout: int = 180, want_json: bool = False,
-        temperature: float = 0) -> str:
-    """The AI's reply as text. `messages` are {"role": "user"|"assistant", "content": str}, oldest first, ending with the user's."""
+        temperature: float = 0, area: str | None = None) -> str:
+    """The AI's reply as text. `messages` are {"role": "user"|"assistant", "content": str}, oldest first, ending with the user's.
+    `area` names the part of KB Curation asking when it is not the calling module (assistant.py asks as "personal")."""
     where = _caller()
+    if area:
+        where = (area, where[1])
     who = provider(where[0])
     if not who:
         raise AIError(off_message())
@@ -223,5 +226,6 @@ def parse_json(text: str) -> dict:
     return out
 
 
-def ask_json(system: str, user: str, kind: str = "main", max_tokens: int = 8000, timeout: int = 180) -> dict:
-    return parse_json(ask(system, [{"role": "user", "content": user}], kind=kind, max_tokens=max_tokens, timeout=timeout, want_json=True))
+def ask_json(system: str, user: str, kind: str = "main", max_tokens: int = 8000, timeout: int = 180, area: str | None = None) -> dict:
+    return parse_json(ask(system, [{"role": "user", "content": user}], kind=kind, max_tokens=max_tokens, timeout=timeout, want_json=True,
+                          area=area or _caller()[0]))
