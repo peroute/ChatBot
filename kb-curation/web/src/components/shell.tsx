@@ -1,5 +1,5 @@
 "use client";
-import { BookOpenCheck, ChartColumn, Check, ChevronDown, ChevronsUpDown, GitCompareArrows, Globe, History, Info, Link2, ListChecks, LogOut, Plus, Rocket, Settings, UserRound, Users, Bot as BotIcon, ExternalLink, LayoutDashboard, LayoutGrid, LifeBuoy, Lock, MessagesSquare, Orbit, Waypoints } from "lucide-react";
+import { BookOpenCheck, ChartColumn, Check, ChevronDown, ChevronsUpDown, GitCompareArrows, Globe, History, Info, Link2, ListChecks, LogOut, Plus, Rocket, Settings, UserRound, Users, Bot as BotIcon, ExternalLink, LayoutDashboard, LayoutGrid, LifeBuoy, Lock, MessagesSquare, Orbit, Radar, Waypoints } from "lucide-react";
 import Link from "next/link";
 import { useParams, usePathname, useRouter } from "next/navigation";
 import { useEffect, useRef, useState, type ReactNode } from "react";
@@ -10,7 +10,7 @@ import { TryChatProvider } from "./try-chat";
 
 type Bot = { key: string; name: string; description: string; waiting: number; sn_waiting?: number; cb_waiting?: number; sn_unreleased?: number; cb_unpublished?: number; direct_feed?: boolean; whole?: boolean; support_on?: boolean; fb_open?: number };
 
-const NAV: { group?: string; items: { href: string; label: string; icon: typeof Globe; badge?: "web" | "sn" | "cb" | "rel" | "pub" | "fb"; exact?: boolean; admin?: boolean }[] }[] = [
+const NAV: { group?: string; items: { href: string; label: string; icon: typeof Globe; badge?: "web" | "sn" | "cb" | "rel" | "pub" | "fb"; exact?: boolean; admin?: boolean; whole?: boolean }[] }[] = [
   // Previous architecture, hidden for now:
   /*
   { items: [{ href: "", label: "Overview", icon: LayoutDashboard }] },
@@ -41,6 +41,7 @@ const NAV: { group?: string; items: { href: string; label: string; icon: typeof 
     { href: "/feedback", label: "Feedback", icon: MessagesSquare, badge: "fb" },
     { href: "/support-site", label: "Support site", icon: LifeBuoy },
     { href: "/servicenow/insights", label: "Insights", icon: ChartColumn },
+    { href: "/signal", label: "Signal", icon: Radar, whole: true },
   ] },
   // The chatbot's own knowledge base, fed by articles published above
   { group: "Chatbot", items: [
@@ -134,7 +135,7 @@ export function Shell({ children }: { children: ReactNode }) {
           {NAV.filter((g) => g.group !== "Chatbot" || current?.whole !== false).map((g) => (g.group === "Chatbot" && current?.direct_feed ? { ...g, items: g.items.filter((it) => it.href === "/chatbot") } : g)).map((g, gi) => (
             <div key={gi} className="mt-3">
               {g.group && <div className="px-2.5 pb-1 text-[11px] font-medium uppercase tracking-wider text-neutral-500">{g.group}</div>}
-              {g.items.filter((it) => !it.admin || me?.is_admin).map((it) => {
+              {g.items.filter((it) => (!it.admin || me?.is_admin) && (!it.whole || current?.whole !== false)).map((it) => {
                 const href = `/${bot}${it.href}`;
                 const active = it.href === "" || it.exact ? path === href : path.startsWith(href);
                 const count = it.badge === "web" ? current?.waiting : it.badge === "sn" ? current?.sn_waiting : it.badge === "cb" ? current?.cb_waiting
