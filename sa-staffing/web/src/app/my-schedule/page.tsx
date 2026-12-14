@@ -6,7 +6,7 @@ import { Shell } from "@/components/shell";
 import { Button, Card, ErrorBox, Field, inputCls, useToast } from "@/components/ui";
 import { api, useApi } from "@/lib/api";
 import { hours, missingHours, SAME, weekMarks, withNormal } from "@/lib/slots";
-import { cn } from "@/lib/utils";
+import { cn, weekLabel } from "@/lib/utils";
 
 type Week = { week: string; slots: string; note: string | null }; // week: "normal" or its Monday, "2026-12-14"
 type Free = { this_week: string; normal: string; weeks: Week[] };
@@ -21,8 +21,6 @@ function addWeeks(monday: string, n: number): string {
   d.setUTCDate(d.getUTCDate() + n * 7);
   return d.toISOString().slice(0, 10);
 }
-const weekLabel = (monday: string) =>
-  `Wk of ${new Date(`${monday}T00:00:00Z`).toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" })}`;
 
 /** The SA's page. Shifts arrive in piece 4. */
 export default function MyPage() {

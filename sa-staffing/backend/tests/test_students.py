@@ -1,6 +1,8 @@
+from datetime import date
+
 from sqlalchemy import select
 
-from app.models import User
+from app.models import FreeHours, User
 from tests.conftest import make_user, needs_db
 
 pytestmark = needs_db
@@ -18,6 +20,20 @@ def test_list_is_sorted_and_shows_status(manager_client, db):
     make_user(db, "a@ttu.edu", "sa", name="Ana Cruz")
     rows = manager_client.get("/api/students").json()
     assert [(s["name"], s["status"]) for s in rows] == [("Ana Cruz", "invited"), ("Zoe Adams", "signed_up")]  # Ceasar not listed
+
+
+def test_list_shows_different_weeks_from_this_week_on(manager_client, db, monkeypatch):
+    monkeypatch.setattr("app.free.this_monday", lambda: date(2026, 12, 14))
+    maria = make_user(db, "maria@ttu.edu", "sa", name="Maria", password="longenough1")
+    zoe = make_user(db, "zoe@ttu.edu", "sa", name="Zoe", password="longenough1")
+    make_user(db, "ana@ttu.edu", "sa", name="Ana")  # invited: no free hours at all
+    rows = [(maria, "2026-12-07", "past"), (maria, "2026-12-21", None), (maria, "2026-12-14", "out of town"),
+            (maria, "normal", None), (zoe, "normal", None)]
+    db.add_all([FreeHours(user_id=u.id, week=week, slots="0" * 90, note=note) for u, week, note in rows])
+    db.commit()
+    changes = {s["name"]: s["changes"] for s in manager_client.get("/api/students").json()}
+    assert changes == {"Ana": [], "Zoe": [], "Maria": [{"week": "2026-12-14", "note": "out of town"},
+                                                       {"week": "2026-12-21", "note": None}]}
 
 
 def test_add_without_phone(manager_client):

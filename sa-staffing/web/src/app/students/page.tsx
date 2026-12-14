@@ -4,9 +4,10 @@ import { useState, type FormEvent } from "react";
 import { Shell } from "@/components/shell";
 import { Button, Card, ErrorBox, Field, Pill, useToast } from "@/components/ui";
 import { api, BASE, useApi } from "@/lib/api";
-import { cn } from "@/lib/utils";
+import { cn, weekLabel } from "@/lib/utils";
 
-type Student = { id: number; name: string; email: string; phone: string | null; status: "invited" | "signed_up" };
+type Student = { id: number; name: string; email: string; phone: string | null; status: "invited" | "signed_up";
+  changes: { week: string; note: string | null }[] }; // weeks that differ from their normal one, from this week on
 type Filter = "all" | Student["status"];
 type Form = { id?: number; name: string; email: string; phone: string };
 
@@ -80,12 +81,13 @@ function Students() {
 
       {students && (
         <Card className="overflow-x-auto">
-          <table className="w-full min-w-[640px] text-sm">
+          <table className="w-full min-w-[760px] text-sm">
             <thead>
               <tr className="border-b-2 border-black text-left text-xs text-muted">
                 <th className="px-4 py-2.5 font-semibold">Name</th>
                 <th className="px-4 py-2.5 font-semibold">Phone</th>
                 <th className="px-4 py-2.5 font-semibold">Account</th>
+                <th className="px-4 py-2.5 font-semibold">Different weeks</th>
                 <th className="px-4 py-2.5"><span className="sr-only">Actions</span></th>
               </tr>
             </thead>
@@ -105,6 +107,12 @@ function Students() {
                   <td className="px-4 py-3">{s.phone ? showPhone(s.phone) : <span className="text-xs text-muted">Not given yet</span>}</td>
                   <td className="px-4 py-3">{s.status === "signed_up" ? <Pill tone="ok">Signed up</Pill> : <Pill tone="wait">Invited</Pill>}</td>
                   <td className="px-4 py-3">
+                    {s.changes.map((c) => (
+                      <div key={c.week} className="max-w-60 break-words font-semibold text-brand">{weekLabel(c.week)}{c.note && `: ${c.note}`}</div>
+                    ))}
+                    {s.changes.length === 0 && s.status === "signed_up" && <span className="text-muted">Normal</span>}
+                  </td>
+                  <td className="px-4 py-3">
                     <div className="flex justify-end gap-2">
                       {s.status === "invited" && <Button variant="ghost" className="h-8 px-2.5 text-xs" onClick={() => copyInvite(s)}><Send className="size-3.5" />Copy invite</Button>}
                       <Button className="h-8 px-2.5 text-xs" onClick={() => setForm({ id: s.id, name: s.name, email: s.email, phone: s.phone ?? "" })}>
@@ -115,7 +123,7 @@ function Students() {
                 </tr>
               ))}
               {shown.length === 0 && (
-                <tr><td colSpan={4} className="px-4 py-10 text-center text-sm text-muted">
+                <tr><td colSpan={5} className="px-4 py-10 text-center text-sm text-muted">
                   {all.length === 0 ? "No students yet. Add one to send them an invite." : "No students match."}
                 </td></tr>
               )}

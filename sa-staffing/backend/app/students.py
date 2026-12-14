@@ -1,14 +1,17 @@
 """Ceasar's student list: who's on it, and adding someone (they show as Invited until they sign up)."""
 from __future__ import annotations
 
+from collections import defaultdict
+
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from . import free
 from .db import get_db
-from .models import User
+from .models import FreeHours, User
 from .users import norm_email, norm_phone, require_manager
 
 router = APIRouter(prefix="/api/students", dependencies=[Depends(require_manager)])
@@ -50,7 +53,13 @@ def as_json(u: User) -> dict:
 
 @router.get("")
 def list_students(db: Session = Depends(get_db)):
-    return [as_json(u) for u in db.scalars(select(User).where(User.role == "sa").order_by(User.name))]
+    """Every student, with the weeks from this one on that differ from their normal week."""
+    changes = defaultdict(list)  # by student, from one query instead of one per student
+    for f in db.scalars(select(FreeHours).where(FreeHours.week != free.NORMAL, FreeHours.week >= free.this_monday().isoformat())
+                        .order_by(FreeHours.week)):
+        changes[f.user_id].append({"week": f.week, "note": f.note})
+    return [as_json(u) | {"changes": changes[u.id]}
+            for u in db.scalars(select(User).where(User.role == "sa").order_by(User.name))]
 
 
 @router.post("")
