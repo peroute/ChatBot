@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import logging
 import queue
+import secrets
 import threading
 import time
 import traceback
@@ -56,6 +57,84 @@ def log(db: Session, a: SnArticle, action: str, actor: str = "system", **detail)
 
 def record(db: Session, bot_id: int, action: str, actor: str, summary: str, **detail) -> None:
     db.add(Activity(chatbot_id=bot_id, area="servicenow", action=action, actor=actor, summary=summary, detail=detail))
+
+
+LOCAL_CATEGORY = "kbc-"   # sys_id prefix of a category made in KB Curation; ServiceNow's are 32 hex characters
+
+
+def is_local(c: SnCategory) -> bool:
+    return c.sys_id.startswith(LOCAL_CATEGORY)
+
+
+def renumber_categories(db: Session, bot_id: int) -> None:
+    """Tree order: every category sorted by its full path, so a subcategory sits right under its parent."""
+    db.flush()
+    rows = db.scalars(select(SnCategory).where(SnCategory.chatbot_id == bot_id)).all()
+    for i, r in enumerate(sorted(rows, key=lambda r: r.path.lower())):
+        r.position = i
+
+
+def _category_name(db: Session, bot_id: int, name: str, parent_id: int | None, skip: int | None = None) -> str:
+    name = " ".join((name or "").split())
+    if not name:
+        raise SnError("Give the category a name.")
+    if len(name) > 100:
+        raise SnError("Keep the name under 100 characters.")
+    if ">" in name:
+        raise SnError("A name can't contain \">\" (it separates the levels of a category's path).")
+    same = select(SnCategory.name).where(SnCategory.chatbot_id == bot_id, SnCategory.id != (skip or 0),
+                                         SnCategory.parent_id == parent_id if parent_id else SnCategory.parent_id.is_(None))
+    if name.lower() in {n.lower() for n in db.scalars(same)}:
+        raise SnError(f"There is already a category called \"{name}\" {'there' if parent_id else 'at the top level'}.")
+    return name
+
+
+def create_category(db: Session, bot: Chatbot, name: str, parent_id: int | None, actor: str) -> SnCategory:
+    """A category made in KB Curation, at the top level or inside another one. ServiceNow never sees it."""
+    parent = None
+    if parent_id is not None:
+        parent = db.get(SnCategory, parent_id)
+        if not parent or parent.chatbot_id != bot.id:
+            raise SnError("That parent category isn't in this knowledge base.")
+    name = _category_name(db, bot.id, name, parent_id)
+    c = SnCategory(chatbot_id=bot.id, sys_id=LOCAL_CATEGORY + secrets.token_hex(14), parent_id=parent_id, name=name,
+                   path=f"{parent.path} > {name}" if parent else name, active=True)
+    db.add(c)
+    renumber_categories(db, bot.id)
+    record(db, bot.id, "category_created", actor, f"Added the category {c.path}", category_id=c.id)
+    return c
+
+
+def rename_category(db: Session, c: SnCategory, name: str, actor: str) -> SnCategory:
+    """Only categories made in KB Curation: ServiceNow's keep their ServiceNow names. Paths below follow."""
+    if not is_local(c):
+        raise SnError("This category comes from ServiceNow, so it keeps its ServiceNow name.")
+    old = c.path
+    c.name = _category_name(db, c.chatbot_id, name, c.parent_id, skip=c.id)
+    c.path = (old.rsplit(" > ", 1)[0] + " > " + c.name) if " > " in old else c.name
+    for d in db.scalars(select(SnCategory).where(SnCategory.chatbot_id == c.chatbot_id, SnCategory.path.startswith(old + " > "))):
+        d.path = c.path + d.path[len(old):]
+    renumber_categories(db, c.chatbot_id)
+    record(db, c.chatbot_id, "category_renamed", actor, f"Renamed the category {old} to {c.path}", category_id=c.id)
+    return c
+
+
+def delete_category(db: Session, c: SnCategory, actor: str) -> None:
+    """Only an empty category made in KB Curation: no articles (approved or proposed), links or subcategories."""
+    if not is_local(c):
+        raise SnError("This category comes from ServiceNow and can't be deleted here.")
+    if db.scalar(select(func.count()).select_from(SnCategory).where(SnCategory.parent_id == c.id)):
+        raise SnError("Delete or move its subcategories first.")
+    for a in db.scalars(select(SnArticle).where(SnArticle.category_id == c.id, SnArticle.content.is_(None),
+                                                SnArticle.p_category_id.is_not(None), SnArticle.p_category_id != c.id)):
+        a.category_id = a.p_category_id        # a never-approved draft that was moved away: its old category was only a copy
+    db.flush()
+    if db.scalar(select(func.count()).select_from(SnArticle).where(or_(SnArticle.category_id == c.id, SnArticle.p_category_id == c.id))):
+        raise SnError("Move its articles to another category first.")
+    if db.scalar(select(func.count()).select_from(SnLink).where(SnLink.category_id == c.id)):
+        raise SnError("Remove its links first.")
+    record(db, c.chatbot_id, "category_deleted", actor, f"Deleted the category {c.path}")
+    db.delete(c)
 
 
 def no_text():
@@ -226,6 +305,8 @@ def import_kb(db: Session, bot: Chatbot, kb: dict, actor: str) -> dict:
     db.flush()
     parents = {c["sys_id"]: c.get("parent") for c in kb.get("categories") or []}
     for sid, row in cats.items():
+        if sid not in parents:     # made in KB Curation (or gone from ServiceNow): keep where it is
+            continue
         p = parents.get(sid)
         row.parent_id = cats[p].id if p in cats else None
     by_id = {r.id: r for r in cats.values()}
@@ -240,8 +321,7 @@ def import_kb(db: Session, bot: Chatbot, kb: dict, actor: str) -> dict:
 
     for r in cats.values():
         r.path = path(r)
-    for i, r in enumerate(sorted(cats.values(), key=lambda r: r.path.lower())):
-        r.position = i
+    renumber_categories(db, bot.id)
 
     def said(r: dict) -> tuple[str, str, int | None]:
         cat = cats.get(r.get("category") or "")

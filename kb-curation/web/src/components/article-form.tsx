@@ -1,10 +1,11 @@
 "use client";
-import { X } from "lucide-react";
+import { Plus, X } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { api, useApi } from "@/lib/api";
 import type { SnArticleDetail, SnCategory } from "@/lib/sn";
+import { NewCategoryModal } from "./new-category";
 import { Badge, Button, Card, inputCls, Label, useToast } from "./ui";
 import { cn, shortUrl } from "@/lib/utils";
 
@@ -18,6 +19,7 @@ export function ArticleForm({ bot, article, category, from }: { bot: string; art
   const [f, setF] = useState(start);
   const [newFlag, setNewFlag] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
+  const [newCat, setNewCat] = useState(false);
   const allFlags = [...new Set([...(flagList.data ?? []), ...f.flags])];
   const published = article?.status === "published";
   // a draft article, or a published one whose change would be (or is) a draft, can be sent for review straight away
@@ -87,6 +89,15 @@ export function ArticleForm({ bot, article, category, from }: { bot: string; art
             <option value="" disabled>Choose a category</option>
             {cats.data?.categories.filter((c) => c.open).map((c) => <option key={c.id} value={c.id}>{c.path}</option>)}
           </select>
+          <button type="button" disabled={!cats.data} onClick={() => setNewCat(true)}
+            className="mt-1.5 inline-flex items-center gap-1 text-[13px] font-medium text-neutral-600 hover:text-ink disabled:opacity-50">
+            <Plus className="size-3.5" /> {f.category_id ? "New category or subcategory" : "New category"}
+          </button>
+          {newCat && cats.data && (
+            <NewCategoryModal bot={bot} categories={cats.data.categories} parent={f.category_id ? Number(f.category_id) : null}
+              onClose={() => setNewCat(false)}
+              onDone={async (c) => { setNewCat(false); await cats.reload(); setF((x) => ({ ...x, category_id: String(c.id) })); }} />
+          )}
         </div>
         {article && admin && (
           <div>
