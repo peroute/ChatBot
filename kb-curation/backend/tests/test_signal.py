@@ -1,0 +1,145 @@
+"""Signal: AgentScope's flagged answers pulled in, grouped into topics per KB, filed as Worklog issues, resolved."""
+from __future__ import annotations
+
+import numpy as np
+import pytest
+
+from tests.conftest import needs_db
+
+pytestmark = needs_db
+
+
+def _feed(*rows):
+    out = []
+    for n, (agent, q, kind) in enumerate(rows):
+        out.append({"id": f"lv-{n}", "trace_id": f"t{n}", "source": "elevenlabs" if " " in agent else "ttu_chatbot",
+                    "agent": agent, "asked_at": f"2026-12-{10 + n % 3:02d}T15:00:00", "question": q,
+                    "answer": "The available information does not specify that.", "failure_type": kind,
+                    "root_cause": "The KB has no testing calendar.", "suggested_answer": "SAT dates are ..."})
+    return out
+
+
+@pytest.fixture()
+def sig(env, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from app import ai, personal, signal_api
+    from app.db import get_db
+    from app.main import app
+    from app.models import Chatbot, User
+    from app.users import current_user
+
+    s, k12, sn = env
+    online = Chatbot(key="ttu-online", name="TTU Online", description="")
+    admin = User(name="Admin", password_hash="x", is_admin=True)
+    sme = User(name="Sam", password_hash="x", kb_ids=[k12.id])
+    s.add_all([online, admin, sme])
+    s.commit()
+
+    # embeddings by topic word, so "SAT"/"ACT" questions are alike and "portal" ones are not
+    def embed(texts):
+        out = []
+        for t in texts:
+            low = t.lower()
+            v = np.array([("sat" in low or "act" in low or "testing" in low) * 1.0, ("portal" in low) * 1.0, 0.1],
+                         dtype=np.float32)
+            out.append(v)
+        return out
+
+    monkeypatch.setattr(personal, "embed", embed)
+    monkeypatch.setattr(ai, "enabled", lambda: True)
+    monkeypatch.setattr(ai, "ask_json", lambda system, user, **k: {"topics": [
+        {"id": int(b.split(":")[0].split()[-1]), "title": "SAT and ACT testing dates" if "SAT" in b or "ACT" in b
+         else "Parent portal account setup", "summary": "When the tests are."} for b in user.split("\n\n")]})
+    who = {"user": admin}
+    app.dependency_overrides[get_db] = lambda: s
+    app.dependency_overrides[current_user] = lambda: who["user"]
+    yield TestClient(app), s, signal_api, k12, online, admin, sme, who
+    app.dependency_overrides.clear()
+
+
+def test_pull_groups_questions_by_kb_and_meaning(sig):
+    c, s, signal_api, k12, online, admin, sme, who = sig
+    feed = _feed(("k12", "When is the SAT this spring?", "kb_gap"),
+                 ("TTU K-12", "What are the ACT testing dates?", "kb_gap"),
+                 ("k12", "How do I make a parent portal account?", "kb_gap"),
+                 ("ttu-online", "When is the SAT?", "incomplete"),
+                 ("CLA", "Who teaches welding?", "kb_gap"))
+    got = signal_api.pull(s, feed)
+    assert got == {"added": 5, "updated": 0, "removed": 0}
+    signal_api.cluster(s)
+    signal_api.name_topics(s)
+
+    k = c.get("/api/signal/topics", params={"kb": "k12"}).json()["topics"]
+    assert sorted((t["title"], t["count"]) for t in k) == [("Parent portal account setup", 1), ("SAT and ACT testing dates", 2)]
+    sat = next(t for t in k if t["count"] == 2)
+    assert sat["channels"] == {"Chat": 1, "Phone (ElevenLabs)": 1} and sat["gap"] == 2
+    # the same question on another KB is another topic; an agent with no KB here goes to "other", admins only
+    assert len(c.get("/api/signal/topics", params={"kb": "ttu-online"}).json()["topics"]) == 1
+    assert len(c.get("/api/signal/topics", params={"kb": "other"}).json()["topics"]) == 1
+    who["user"] = sme
+    assert [g["key"] for g in c.get("/api/signal/overview").json()["kbs"]] == ["k12"]
+    assert c.get("/api/signal/topics", params={"kb": "ttu-online"}).status_code == 404
+    assert c.get("/api/signal/topics", params={"kb": "other"}).status_code == 404
+
+    # AgentScope re-judges one as fine: it leaves (and its emptied topic goes); a new SAT question joins the topic
+    feed2 = [f for f in feed if f["id"] != "lv-2"]
+    feed2.append({**feed[0], "id": "lv-9", "trace_id": "t9", "question": "Is there a testing calendar for the SAT?"})
+    assert signal_api.pull(s, feed2) == {"added": 1, "updated": 4, "removed": 1}
+    signal_api.cluster(s)
+    signal_api.prune(s)
+    who["user"] = admin
+    assert [t["count"] for t in c.get("/api/signal/topics", params={"kb": "k12"}).json()["topics"]] == [3]
+
+def test_file_a_topic_as_an_issue_and_resolve_it(sig):
+    c, s, signal_api, k12, online, admin, sme, who = sig
+    signal_api.pull(s, _feed(("k12", "When is the SAT this spring?", "kb_gap"), ("k12", "ACT testing dates?", "kb_gap")))
+    signal_api.cluster(s)
+    signal_api.name_topics(s)
+    t = c.get("/api/signal/topics", params={"kb": "k12"}).json()["topics"][0]
+    p = c.post("/api/work/projects", json={"name": "K-12 KB", "key": "KB", "members": [{"user_id": sme.id, "role": "editor"}]}).json()
+    assert [x["name"] for x in c.get("/api/signal/projects").json()["projects"]] == ["K-12 KB"]
+
+    r = c.post(f"/api/signal/topics/{t['id']}/file", json={"project_id": p["id"], "assignee_id": sme.id, "priority": "high"}).json()
+    assert r["issue"]["key"] == "KB-1" and r["topic"]["status"] == "filed"
+    issue = c.get("/api/work/issues/KB-1").json()
+    assert issue["title"] == "KB gap: SAT and ACT testing dates" and issue["assignee"] == "Sam"
+    assert "When is the SAT this spring?" in issue["description"] and "Suggested answer" in issue["description"]
+    assert "signal" in issue["labels"] and "k12" in issue["labels"]
+    assert c.post(f"/api/signal/topics/{t['id']}/file", json={"project_id": p["id"]}).status_code == 409
+
+    # the SME finishes the issue: the topic shows as resolved, and later questions are counted against it
+    c.patch(f"/api/work/issues/{issue['id']}", json={"status": "done"})
+    assert c.get("/api/signal/topics", params={"kb": "k12", "status": "resolved"}).json()["topics"][0]["id"] == t["id"]
+    # a filed topic keeps its questions even when AgentScope stops listing them
+    assert signal_api.pull(s, []) == {"added": 0, "updated": 0, "removed": 0}
+
+
+def test_dismiss_merge_and_move(sig):
+    c, s, signal_api, k12, online, admin, sme, who = sig
+    signal_api.pull(s, _feed(("k12", "When is the SAT?", "kb_gap"), ("k12", "Parent portal login?", "kb_gap"),
+                             ("k12", "My portal password?", "intent_mismatch")))
+    signal_api.cluster(s)
+    topics = c.get("/api/signal/topics", params={"kb": "k12"}).json()["topics"]
+    portal = next(t for t in topics if t["count"] == 2)
+    sat = next(t for t in topics if t["count"] == 1)
+    d = c.post(f"/api/signal/topics/{sat['id']}/status", json={"status": "dismissed", "reason": "College Board's"}).json()
+    assert d["topic"]["status"] == "dismissed" and d["topic"]["dismissed_reason"] == "College Board's"
+    assert len(c.get("/api/signal/topics", params={"kb": "k12"}).json()["topics"]) == 1
+    c.post(f"/api/signal/topics/{sat['id']}/status", json={"status": "open"})
+    m = c.post("/api/signal/topics/merge", json={"into": portal["id"], "ids": [sat["id"]]}).json()
+    assert m["topic"]["count"] == 3
+    item = m["items"][0]
+    new = c.post(f"/api/signal/items/{item['id']}/move", json={}).json()["topic_id"]
+    assert c.get(f"/api/signal/topics/{new}").json()["topic"]["count"] == 1
+    c.post(f"/api/signal/topics/{new}/rename", json={"title": "SAT dates"})
+    assert c.get(f"/api/signal/topics/{new}").json()["topic"]["title"] == "SAT dates"
+    # a moved question stays where it was put when clustering runs again
+    signal_api.cluster(s)
+    assert c.get(f"/api/signal/topics/{new}").json()["topic"]["count"] == 1
+
+
+def test_kb_for_agent():
+    from app.signal_api import kb_key_for
+    assert [kb_key_for(a) for a in ("k12", "TTU K-12", "Ava - TTU Online", "lms", "TTU Graduate", "CLA")] == \
+        ["k12", "k12", "ttu-online", "lms", None, None]

@@ -32,6 +32,11 @@ KB_DOC_WATCH_MINUTES = int(os.getenv("KB_DOC_WATCH_MINUTES", "15"))    # 0 = nev
 CHATBOT_FEED_TOKEN = os.getenv("CHATBOT_FEED_TOKEN", "")               # the live chatbot reads the published chatbot KB with this; empty = feed off
 # The live chatbot's API, for "Try it in the chatbot" on article pages, e.g. https://host/chatbot-api. Empty = off.
 CHATBOT_API_URL = os.getenv("CHATBOT_API_URL", "").strip().rstrip("/")
+# Signal reads the answers AgentScope judged not good enough from its feed, with a service token. Empty = Signal off.
+AGENTSCOPE_API_URL = os.getenv("AGENTSCOPE_API_URL", "").strip().rstrip("/")     # e.g. https://host/agentscope-api
+AGENTSCOPE_SERVICE_TOKEN = os.getenv("AGENTSCOPE_SERVICE_TOKEN", "").strip()
+SIGNAL_EVERY_MINUTES = int(os.getenv("SIGNAL_EVERY_MINUTES", "60"))               # 0 = only when asked
+SIGNAL_SIMILARITY = float(os.getenv("SIGNAL_SIMILARITY", "0.78"))                 # how alike a question must be to join a topic
 
 
 def kb_doc_url(bot_key: str) -> str:
