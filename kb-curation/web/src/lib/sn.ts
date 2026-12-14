@@ -33,6 +33,7 @@ export type SnCategory = {
   id: number; name: string; path: string; parent_id: number | null; active: boolean; depth: number;
   open: boolean;   // false: only a folder on the way to the user's categories; nothing can be added to it
   total: number; waiting: number; published: number; links: SnLink[];
+  local?: boolean;  // made in KB Curation, not imported from ServiceNow: can be renamed, and deleted while empty
 };
 export type SnDecision = { action: "update" | "remove" | "new" | "none"; article_id?: number; title: string; reason: string; result?: string };
 export type SnEvent = {

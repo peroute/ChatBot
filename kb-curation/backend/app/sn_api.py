@@ -183,10 +183,49 @@ def categories(bot: Chatbot = Depends(get_bot), mine: set[int] | None = Depends(
     for l in db.scalars(select(SnLink).where(SnLink.chatbot_id == bot.id).order_by(SnLink.id)):
         links.setdefault(l.category_id, []).append(link_dict(l, cats, busy))
     rows = sorted((every[i] for i in shown_ids), key=lambda c: c.position)
-    return {"categories": [{"id": c.id, "name": c.name, "path": c.path, "parent_id": c.parent_id, "open": c.id in cats, "active": c.active,
+    return {"categories": [{"id": c.id, "name": c.name, "path": c.path, "parent_id": c.parent_id, "open": c.id in cats, "active": c.active, "local": sn.is_local(c),
                             "depth": c.path.count(" > "), **counts.get(c.id, {"total": 0, "waiting": 0, "published": 0}),
                             "links": links.get(c.id, [])} for c in rows],
             "uncategorized": counts.get(None, {"total": 0, "waiting": 0, "published": 0})}
+
+
+class CategoryIn(BaseModel):
+    name: str = ""
+    parent_id: int | None = None
+
+
+def _category(db: Session, cid: int, user: User) -> SnCategory:
+    c = db.get(SnCategory, cid)
+    if not c or not fits(allowed_cats(db, user, c.chatbot_id), c.id):
+        raise HTTPException(404, "Category not found")
+    return c
+
+
+@router.post("/api/chatbots/{key}/servicenow/categories")
+def add_category(b: CategoryIn, bot: Chatbot = Depends(get_bot), mine: set[int] | None = Depends(bot_cats),
+                 who: str = Depends(actor), db: Session = Depends(get_db)):
+    """A new category, or a subcategory of one the user can open. Top-level ones need the whole KB."""
+    if b.parent_id is None and mine is not None:
+        raise HTTPException(403, "Only people with the whole knowledge base can add a top-level category. Add it inside one of yours.")
+    if b.parent_id is not None:
+        mine_or_403(mine, b.parent_id)
+    c = guard(sn.create_category, db, bot, b.name, b.parent_id, who)
+    db.commit()
+    return {"id": c.id, "name": c.name, "path": c.path, "parent_id": c.parent_id}
+
+
+@router.patch("/api/servicenow/categories/{cid}")
+def rename_category(cid: int, b: CategoryIn, user: User = Depends(current_user), who: str = Depends(actor), db: Session = Depends(get_db)):
+    c = guard(sn.rename_category, db, _category(db, cid, user), b.name, who)
+    db.commit()
+    return {"id": c.id, "name": c.name, "path": c.path, "parent_id": c.parent_id}
+
+
+@router.delete("/api/servicenow/categories/{cid}")
+def delete_category(cid: int, user: User = Depends(current_user), who: str = Depends(actor), db: Session = Depends(get_db)):
+    guard(sn.delete_category, db, _category(db, cid, user), who)
+    db.commit()
+    return {"ok": True}
 
 
 class LinkIn(BaseModel):

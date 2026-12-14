@@ -1,10 +1,11 @@
 "use client";
-import { AlertCircle, CheckCircle2, ChevronRight, CornerLeftUp, ExternalLink, FolderTree, Link2, Link2Off, Loader2, Plus, RefreshCw, Search, Sparkles, Trash2 } from "lucide-react";
+import { AlertCircle, CheckCircle2, ChevronRight, CornerLeftUp, ExternalLink, FolderTree, Link2, Link2Off, Loader2, Pencil, Plus, RefreshCw, Search, Sparkles, Trash2 } from "lucide-react";
 import Link from "next/link";
 import { Suspense, useMemo, useState } from "react";
 import { api, useApi } from "@/lib/api";
 import type { SnArticle, SnCategory, SnLink } from "@/lib/sn";
 import { useBot } from "@/components/shell";
+import { NewCategoryModal } from "@/components/new-category";
 import { Badge, Button, Card, Drawer, Empty, ErrorNote, inputCls, Label, Loading, Modal, Page, PageHeader, Tabs, useToast, SnStateBadge } from "@/components/ui";
 import { ago, cn, dateTime, plural, shortUrl } from "@/lib/utils";
 import { useHere, useUrlState } from "@/lib/url-state";
@@ -57,13 +58,16 @@ function Inner() {
     return all.filter((c) => keep.has(c.id));
   }, [all, q, hideEmpty, byId, view, cover]);
   const current = open ? byId.get(open) : undefined;
+  const [adding, setAdding] = useState(false);
 
   return (
     <Page>
       <PageHeader
         title="Categories & links"
-        description="The categories exactly as they are in ServiceNow. Add the web pages each category's articles come from: when a page changes, the AI reads the change and proposes edits, new articles or removals for review."
+        description="The categories from ServiceNow, plus any added here. Add the web pages each category's articles come from: when a page changes, the AI reads the change and proposes edits, new articles or removals for review."
+        actions={<Button variant="primary" disabled={!cats.data} onClick={() => setAdding(true)}><Plus className="size-4" /> Add a category</Button>}
       />
+      {adding && cats.data && <NewCategoryModal bot={bot} categories={all} onClose={() => setAdding(false)} onDone={(c) => { setAdding(false); cats.reload(); setOpen(c.id); }} />}
       {cats.error && <ErrorNote>{cats.error}</ErrorNote>}
       {cats.data && withArticles.length > 0 && (
         <div className="mb-5 grid grid-cols-3 gap-3">
@@ -97,7 +101,7 @@ function Inner() {
               {c.links.length > 0 && <span className="absolute inset-y-0 left-0 w-[3px] bg-violet-500" aria-hidden />}
               <span style={{ width: c.depth * 20 }} className="shrink-0" />
               <FolderTree className={cn("size-4 shrink-0", c.total ? "text-neutral-500" : "text-neutral-300")} />
-              <span className={cn("min-w-0 flex-1 truncate text-[13px]", c.total ? "font-medium" : "text-muted")}>{c.name}{!c.active && <span className="ml-2 text-xs text-muted">(inactive in ServiceNow)</span>}</span>
+              <span className={cn("min-w-0 flex-1 truncate text-[13px]", c.total ? "font-medium" : "text-muted")}>{c.name}{!c.active && <span className="ml-2 text-xs text-muted">(inactive in ServiceNow)</span>}{c.local && <span className="ml-2 text-xs font-normal text-muted">· added in KB Curation</span>}</span>
               <CoverageChip c={c} cover={cover.get(c.id)} />
               <span className="w-28 shrink-0 text-right text-xs tabular-nums text-muted">{c.total ? plural(c.total, "article") : "—"}</span>
               <span className="w-20 shrink-0 text-right">{c.waiting > 0 && <Badge tone="blue">{c.waiting} to do</Badge>}</span>
@@ -107,7 +111,7 @@ function Inner() {
           {shown.length === 0 && <p className="px-5 py-8 text-center text-sm text-muted">No category matches.</p>}
         </Card>
       )}
-      {current && <CategoryDrawer bot={bot} cat={current} inherited={cover.get(current.id)} onClose={() => setOpen(null)} onChanged={cats.reload} />}
+      {current && <CategoryDrawer bot={bot} cat={current} all={all} inherited={cover.get(current.id)} onClose={() => setOpen(null)} onChanged={cats.reload} onOpen={setOpen} />}
     </Page>
   );
 }
@@ -181,7 +185,7 @@ function LinkTable({ links, onOpen }: { links: SnLink[]; onOpen: (categoryId: nu
   );
 }
 
-function CategoryDrawer({ bot, cat, inherited, onClose, onChanged }: { bot: string; cat: SnCategory; inherited?: Cover; onClose: () => void; onChanged: () => void }) {
+function CategoryDrawer({ bot, cat, all, inherited, onClose, onChanged, onOpen }: { bot: string; cat: SnCategory; all: SnCategory[]; inherited?: Cover; onClose: () => void; onChanged: () => void; onOpen: (id: number | null) => void }) {
   const toast = useToast();
   const here = useHere();
   const arts = useApi<{ total: number; articles: SnArticle[] }>(`/api/chatbots/${bot}/servicenow/articles?status=draft,review,published,pending_retirement&category=${cat.id}&limit=500`);
@@ -212,9 +216,43 @@ function CategoryDrawer({ bot, cat, inherited, onClose, onChanged }: { bot: stri
     } catch (e) { toast((e as Error).message, true); }
   };
   const artTitle = (id: number | null) => arts.data?.articles.find((a) => a.id === id)?.title;
+  const [addSub, setAddSub] = useState(false);
+  const [renaming, setRenaming] = useState(false);
+  const [confirmCatDel, setConfirmCatDel] = useState(false);
+  const hasSubs = all.some((c) => c.parent_id === cat.id);
+  const deleteCat = async () => {
+    try {
+      await api(`/api/servicenow/categories/${cat.id}`, { method: "DELETE" });
+      toast(`Deleted ${cat.path}`);
+      setConfirmCatDel(false);
+      onOpen(null);
+      onChanged();
+    } catch (e) { toast((e as Error).message, true); }
+  };
 
   return (
     <Drawer title={cat.name} subtitle={cat.path} onClose={onClose}>
+      {cat.open && (
+        <div className="mb-5 flex flex-wrap items-center gap-2 border-b border-line pb-4">
+          <Button size="sm" onClick={() => setAddSub(true)}><Plus className="size-3.5" /> Add a subcategory</Button>
+          {cat.local && <Button size="sm" onClick={() => setRenaming(true)}><Pencil className="size-3.5" /> Rename</Button>}
+          {cat.local && (
+            <Button size="sm" variant="ghost" disabled={cat.total > 0 || hasSubs || cat.links.length > 0} onClick={() => setConfirmCatDel(true)}
+              title={cat.total > 0 || hasSubs || cat.links.length > 0 ? "Only an empty category can be deleted: move its articles and subcategories, and remove its links, first." : undefined}>
+              <Trash2 className="size-3.5" /> Delete category
+            </Button>
+          )}
+          <span className="text-xs text-muted">{cat.local ? "Added in KB Curation." : "From ServiceNow: its name stays as it is there."}</span>
+        </div>
+      )}
+      {addSub && <NewCategoryModal bot={bot} categories={all} parent={cat.id} onClose={() => setAddSub(false)} onDone={(c) => { setAddSub(false); onChanged(); onOpen(c.id); }} />}
+      {renaming && <RenameCategory cat={cat} onClose={() => setRenaming(false)} onDone={() => { setRenaming(false); onChanged(); }} />}
+      {confirmCatDel && (
+        <Modal title="Delete this category?" onClose={() => setConfirmCatDel(false)}
+          footer={<><Button onClick={() => setConfirmCatDel(false)}>Cancel</Button><Button variant="danger" onClick={deleteCat}>Delete</Button></>}>
+          <p className="text-sm"><b>{cat.path}</b> is empty and will be removed.</p>
+        </Modal>
+      )}
       <div className="mb-3 flex items-center justify-between">
         <h3 className="font-semibold">Links <span className="font-normal text-muted">{cat.links.length}</span></h3>
         <Button size="sm" variant="primary" onClick={() => setAdding(true)}><Plus className="size-3.5" /> Add link</Button>
@@ -322,6 +360,30 @@ function AddLink({ bot, cat, articles, onClose, onDone }: { bot: string; cat: Sn
         {SCHEDULES.map((s) => <option key={s.value} value={s.value}>{s.label}</option>)}
       </select>
       {err && <p className="mt-3 text-sm text-orange-600">{err}</p>}
+    </Modal>
+  );
+}
+
+function RenameCategory({ cat, onClose, onDone }: { cat: SnCategory; onClose: () => void; onDone: () => void }) {
+  const toast = useToast();
+  const [name, setName] = useState(cat.name);
+  const [busy, setBusy] = useState(false);
+  const clean = name.replace(/\s+/g, " ").trim();
+  const save = async () => {
+    setBusy(true);
+    try {
+      await api(`/api/servicenow/categories/${cat.id}`, { method: "PATCH", body: { name: clean } });
+      toast("Category renamed");
+      onDone();
+    } catch (e) { toast((e as Error).message, true); } finally { setBusy(false); }
+  };
+  return (
+    <Modal title="Rename the category" onClose={onClose}
+      footer={<><Button onClick={onClose}>Cancel</Button><Button variant="primary" busy={busy} disabled={!clean || clean === cat.name} onClick={save}>Rename</Button></>}>
+      <Label>Name</Label>
+      <input autoFocus className={inputCls} value={name} maxLength={100} onChange={(e) => setName(e.target.value)}
+        onKeyDown={(e) => { if (e.key === "Enter" && clean && clean !== cat.name && !busy) save(); }} />
+      <p className="mt-2 text-xs text-muted">Its subcategories and articles move with it.</p>
     </Modal>
   );
 }
