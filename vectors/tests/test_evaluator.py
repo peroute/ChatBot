@@ -49,3 +49,23 @@ def test_terms():
     t = _extract_specific_terms("Pay $1,200.00 (or 15%) by 2027; see https://a.edu/x?y=1. Call 806.742.1234.")
     assert "806.742" not in t and "1234" not in t
     assert {"1200", "15%", "2027", "https://a.edu/x", "tel:8067421234"} <= t
+
+
+def test_trace_export_attaches_feedback(tmp_path, monkeypatch):
+    """Thumbs up/down saved on the log record reach the trace through its log id."""
+    import json
+
+    import logger
+    import trace_export
+
+    monkeypatch.setattr(trace_export, "TRACE_DIR", tmp_path / "traces")
+    monkeypatch.setattr(logger, "_LOGS_DIR", tmp_path / "logs")
+    (tmp_path / "traces" / "k12").mkdir(parents=True)
+    (tmp_path / "logs").mkdir()
+    (tmp_path / "traces" / "k12" / "2026-12-14.jsonl").write_text(
+        json.dumps({"trace_id": "t1", "log_id": "L1"}) + "\n" + json.dumps({"trace_id": "t2", "log_id": "L2"}) + "\n")
+    (tmp_path / "logs" / "2026-12-15.jsonl").write_text(
+        json.dumps({"log_id": "L2", "feedback": {"type": "thumbs_down", "text": None}}) + "\n")
+    traces = trace_export._read_traces("k12", "2026-12-14")
+    assert traces[0].get("feedback") is None
+    assert traces[1]["feedback"] == "thumbs_down"

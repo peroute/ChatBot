@@ -104,6 +104,7 @@ def build_trace(
     cache_hit:           bool = False,
     crisis_intercepted:  bool = False,
     guardrail_triggered: bool = False,
+    log_id:              str | None = None,
 ) -> ChatbotTrace:
     chunks = retrieval_result.get("chunks", []) or []
     trace_chunks: List[TraceChunk] = [_to_trace_chunk(c) for c in chunks]
@@ -158,6 +159,10 @@ def build_trace(
         },
 
         "reconstructed_context": False,
+
+        # the logged interaction this answer is: thumbs up/down are saved on the log record, and the trace export
+        # attaches them to the trace by this id
+        "log_id": log_id,
     }
 
 

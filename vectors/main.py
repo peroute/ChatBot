@@ -469,6 +469,7 @@ async def _emit_full_kb_trace(
     total_latency_ms: int,
     guardrail_triggered: bool,
     eval_result: dict | None = None,
+    log_id: str | None = None,
 ) -> None:
     """Emit the trace that AgentScope reads, for a full-KB-context answer.
 
@@ -531,6 +532,7 @@ async def _emit_full_kb_trace(
             cache_hit=False,
             crisis_intercepted=False,
             guardrail_triggered=guardrail_triggered,
+            log_id=log_id,
         )
         trace["reconstructed_context"] = True
         await emit_trace(trace)
@@ -1934,6 +1936,7 @@ async def _chat_impl(agent_name: str, req: ChatRequest, request: Request, log_id
                     total_latency_ms=int((time.monotonic() - t_request) * 1000),
                     guardrail_triggered=bool(guardrails),
                     eval_result=eval_result,
+                    log_id=log_id,
                 ))
                 _background_tasks.add(trace_task)
                 trace_task.add_done_callback(_background_tasks.discard)
@@ -2310,6 +2313,7 @@ async def _chat_impl(agent_name: str, req: ChatRequest, request: Request, log_id
                 cache_hit           = False,
                 crisis_intercepted  = False,
                 guardrail_triggered = bool(guardrails),
+                log_id              = log_id,
             )
             asyncio.create_task(emit_trace(_trace))
         # ─────────────────────────────────────────────────
