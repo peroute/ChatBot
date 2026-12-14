@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 
 from .config import WEB_ORIGIN
 from .db import Base, engine, get_db
-from . import students
+from . import free, students
 from .models import LoginSession, User, now
 from .users import (COOKIE, DUMMY_HASH, MIN_PASSWORD, current_user, hash_password, norm_email, start_session, token_hash,
                     verify_password)
@@ -126,3 +126,4 @@ def me(user: User = Depends(current_user)):
 
 app.include_router(api)
 app.include_router(students.router)
+app.include_router(free.router)

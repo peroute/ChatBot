@@ -1,4 +1,4 @@
-"""Data model: people (Ceasar and the Student Assistants) and their sign-in sessions."""
+"""Data model: people (Ceasar and the Student Assistants), their sign-in sessions, and when students are free."""
 from __future__ import annotations
 
 from datetime import datetime, timezone
@@ -39,3 +39,14 @@ class LoginSession(Base):
     token_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
     expires_at: Mapped[datetime] = mapped_column(TS)
+
+
+class FreeHours(Base):
+    """When a student is free, one row per week: their normal week, or one week that's different (sick, out of town)."""
+
+    __tablename__ = "free_hours"
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    week: Mapped[str] = mapped_column(String(10), primary_key=True)  # "normal" or that week's Monday, "2026-12-14"
+    slots: Mapped[str] = mapped_column(String(90))  # "1" = free; half hours, Mon 8:00 first, 18 a day
+    note: Mapped[str | None] = mapped_column(String(60))
+    updated_at: Mapped[datetime] = mapped_column(TS, default=now, onupdate=now)
