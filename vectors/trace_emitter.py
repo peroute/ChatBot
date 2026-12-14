@@ -145,6 +145,8 @@ def build_trace(
         },
 
         "existing_eval": {
+            # evaluated False: no check ran, so score 0.0 means "not scored", not "scored badly"
+            "evaluated":       bool(eval_result),
             "score":           eval_result.get("score", 0.0),
             "recommendation":  eval_result.get("recommendation", ""),
             "triggered_flags": eval_result.get("triggered_flags", []),
