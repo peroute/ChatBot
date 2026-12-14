@@ -60,6 +60,19 @@ def test_furthest_week_allowed(sa_client):
     assert sa_client.put("/api/free/2027-12-06", json={"slots": ALL_BUSY}).status_code == 200  # 52 weeks ahead
 
 
+def test_different_week_stores_only_its_differences(sa_client):
+    """"-" = same as the normal week, so changing the normal week leaves the row alone and it still comes out right."""
+    marks = "-" * 6 + "0" + "-" * 11 + "1" + "-" * 71  # not free Mon 11:00, free Tue 8:00
+    sa_client.put("/api/free/normal", json={"slots": MON_MORNING})
+    assert sa_client.put("/api/free/2026-12-14", json={"slots": marks}).json()["slots"] == marks
+    sa_client.put("/api/free/normal", json={"slots": "1" * 90})
+    assert sa_client.get("/api/free").json()["weeks"][0]["slots"] == marks
+
+
+def test_normal_week_has_nothing_to_be_the_same_as(sa_client):
+    assert sa_client.put("/api/free/normal", json={"slots": "-" * 90}).status_code == 422
+
+
 @pytest.mark.parametrize("slots", ["1" * 89, "2" * 90, "1" * 91, "1" * 90 + "\n"])
 def test_bad_slots(sa_client, slots):
     for week in ("normal", "2026-12-14"):

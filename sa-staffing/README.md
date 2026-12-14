@@ -25,6 +25,7 @@ Tables are created on first start. Create Ceasar's account (asks for the passwor
 
 ```bash
 .venv/Scripts/python -m pytest -q    # database tests run when SA_TEST_DATABASE_URL is set (in .env or the shell)
+cd ../web && npm test                 # the free-hours grid logic
 ```
 
 ## Web app

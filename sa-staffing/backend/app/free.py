@@ -64,8 +64,9 @@ def as_json(f: FreeHours) -> dict:
 
 def save(db: Session, user: User, week: str, slots: str, note: str | None = None) -> dict:
     """Add or replace the student's row for that week."""
-    if not re.fullmatch(f"[01]{{{SLOTS}}}", slots):
-        raise HTTPException(422, f"Free hours must be {SLOTS} slots of 0 or 1")
+    marks = "01" if week == NORMAL else "01-"  # a different week stores only what's different: "-" = same as normal
+    if not re.fullmatch(f"[{marks}]{{{SLOTS}}}", slots):
+        raise HTTPException(422, f"Free hours must be {SLOTS} slots of {' or '.join(marks)}")
     f = db.get(FreeHours, (user.id, week))
     if not f:
         f = FreeHours(user_id=user.id, week=week)
