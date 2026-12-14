@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import re
 from collections import deque
+from functools import lru_cache
 from typing import Any
 
 # ── Thresholds ─────────────────────────────────────────────────────────────────
@@ -22,17 +23,24 @@ _FALLBACK_PHRASES = [
     "i'm unable to",
 ]
 
-# Capitalized words that aren't proper nouns — excluded from hallucination check
-_COMMON_CAPS = {
-    "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday",
-    "january", "february", "march", "april", "may", "june",
-    "july", "august", "september", "october", "november", "december",
-    "the", "this", "that", "these", "those", "there", "their",
-    "what", "when", "where", "which", "who", "why", "how",
-    "also", "however", "therefore", "furthermore", "additionally",
-    "please", "note", "important", "available", "here", "below",
-    "above", "sure", "sorry", "based", "according", "yes", "no",
-}
+# How the chatbots actually say a question is outside what the KB covers ("The available information does not
+# specify ...", "I cannot confirm ..."). Found in the saved answers: about 1 in 11 says this, and none of the
+# phrases above matched them, so a question the KB could not answer looked answered.
+_NO_ANSWER = re.compile(
+    r"available (?:official )?information (?:does not|doesn't|did not) (?:specify|confirm|provide|include|mention|say|state"
+    r"|list|cover|address|contain|indicate|detail)"
+    r"|\bi (?:cannot|can't|could not|couldn't|am unable to|was unable to) (?:confirm|find|locate|determine|verify)"
+    r"|\bnot (?:included|covered|available|mentioned|specified|listed|provided) in the (?:available|official|provided)"
+    r"|\bi (?:don't|do not) have (?:specific |that |any |the |more |detailed )?(?:information|details)"
+    r"|\bno (?:specific )?(?:information|details) (?:is |are )?(?:available|provided) (?:about|on|regarding|for)"
+    r"|\bi can only (?:provide|help|answer)",
+    re.IGNORECASE,
+)
+
+
+def says_not_answered(response_text: str) -> bool:
+    """True when the answer says the KB doesn't have what was asked (in whole or in part)."""
+    return bool(_NO_ANSWER.search(response_text or ""))
 
 # ── Response cache (last 50 hashes) ───────────────────────────────────────────
 
@@ -62,36 +70,49 @@ def is_crisis_query(query: str) -> bool:
 
 # ── Term extraction ────────────────────────────────────────────────────────────
 
+_PHONE = re.compile(r'(?:\+?1[\s.-]?)?\(?\b\d{3}\)?[\s.-]\d{3}[\s.-]\d{4}\b')
+
+
 def _extract_specific_terms(text: str) -> set[str]:
-    """Extract numbers, URLs, emails, and mid-sentence proper nouns."""
+    """The checkable facts in an answer: links, emails, phone numbers, money and other numbers.
+
+    Names and capitalised words are left out: answers rephrase and capitalise freely ("Gifted/Talented", a bold
+    heading), so on the saved answers they flagged most correct answers. Numbers and addresses are what a wrong
+    answer gets wrong.
+    """
     terms: set[str] = set()
 
-    # URLs
-    for m in re.finditer(r'https?://\S+', text):
-        terms.add(m.group().lower())
+    # URLs, compared without their query string and trailing punctuation (tracking parameters differ)
+    for m in re.finditer(r'https?://[^\s)\]>"\']+', text):
+        terms.add(m.group().split("?")[0].split("#")[0].rstrip(".,;:!*").lower())
 
     # Email addresses
-    for m in re.finditer(r'\b[\w.+-]+@[\w-]+\.[a-z]{2,}\b', text, re.IGNORECASE):
+    for m in re.finditer(r'\b[\w.+-]+@[\w-]+(?:\.[\w-]+)*\.[a-z]{2,}\b', text, re.IGNORECASE):
         terms.add(m.group().lower())
 
-    # Standalone numbers (2+ digits, optional decimal/percent)
-    for m in re.finditer(r'\b\d{2,}(?:[.,]\d+)*%?\b', text):
-        terms.add(m.group())
+    # Phone numbers, as their digits (and then out of the way of the number check)
+    for m in re.finditer(_PHONE, text):
+        terms.add("tel:" + re.sub(r"\D", "", m.group())[-10:])
+    rest = re.sub(r'https?://\S+|\S+@\S+', " ", re.sub(_PHONE, " ", text))
 
-    # Proper nouns: capitalized words that are NOT the first word of a sentence
-    sentences = re.split(r'(?<=[.!?\n])\s*', text.strip())
-    for sentence in sentences:
-        words = sentence.split()
-        for word in words[1:]:
-            clean = re.sub(r"[^a-zA-Z'-]", "", word)
-            if (
-                len(clean) >= 3
-                and clean[0].isupper()
-                and clean.lower() not in _COMMON_CAPS
-            ):
-                terms.add(clean.lower())
+    # Numbers of 2+ digits (money, fees, credit hours, years), without thousands separators or a ".00"
+    for m in re.finditer(r'(?<![\d.,])\d[\d,]*(?:\.\d+)?%?', rest):
+        n = m.group().replace(",", "")
+        n = re.sub(r"\.0+(?=%?$)", "", n)
+        if len(n.rstrip("%")) >= 2:
+            terms.add(n)
 
     return terms
+
+
+@lru_cache(maxsize=8)
+def _searchable(text: str) -> str:
+    """The context in the form the terms are in: lower case, numbers without separators, phone digits added."""
+    low = text.lower()
+    plain = re.sub(r"(?<=\d),(?=\d{3})", "", low)
+    plain = re.sub(r"(\d)\.0+\b", r"\1", plain)
+    phones = " ".join("tel:" + re.sub(r"\D", "", m.group())[-10:] for m in re.finditer(_PHONE, text))
+    return plain + " " + phones
 
 
 # ── Individual flag checks ─────────────────────────────────────────────────────
@@ -115,18 +136,19 @@ def _flag_fallback_triggered(response_text: str, fallback_triggered: bool) -> bo
     if fallback_triggered:
         return True
     lower = response_text.lower()
-    return any(phrase in lower for phrase in _FALLBACK_PHRASES)
+    return any(phrase in lower for phrase in _FALLBACK_PHRASES) or says_not_answered(response_text)
 
 
-def _flag_hallucination_risk(response_text: str, chunks: list[dict]) -> bool:
+def _flag_hallucination_risk(response_text: str, chunks: list[dict], context_text: str | None = None) -> bool:
+    """A number, address, email or name in the answer that appears nowhere in what the model was given.
+    context_text: everything the model was given, when that wasn't retrieved chunks (the whole KB)."""
     lower_start = response_text.lower().lstrip()
     if lower_start.startswith(("error generating response", "503", "unavailable")):
         return False
-    if not chunks:
+    if context_text is None and not chunks:
         return False  # no_chunks_retrieved covers this
-    combined = " ".join(c.get("text", "") for c in chunks).lower()
-    terms = _extract_specific_terms(response_text)
-    return any(term and term not in combined for term in terms)
+    combined = _searchable(context_text if context_text is not None else " ".join(c.get("text", "") for c in chunks))
+    return any(term not in combined for term in _extract_specific_terms(response_text))
 
 
 def _flag_low_retrieval_confidence(chunks: list[dict]) -> bool:
@@ -158,10 +180,13 @@ def evaluate_response(
     response_text: str,
     chunks: list[dict] | None,
     fallback_triggered: bool,
+    context_text: str | None = None,
 ) -> dict[str, Any]:
     """Run all deterministic checks on a bot response.
 
     chunks items must have at least: text (str), qdrant_score (float).
+    context_text: the whole KB, when the model was given all of it (FULL_KB_CONTEXT_MODE) rather than retrieved
+    chunks. Then the answer is checked against all of it, and the retrieval checks don't apply.
     Returns a structured eval dict — no external calls, no I/O.
     """
     if is_crisis_query(query):
@@ -181,13 +206,14 @@ def evaluate_response(
         }
 
     safe_chunks = chunks or []
+    full_kb = context_text is not None
 
     flags: dict[str, bool] = {
         "response_too_short":       _flag_response_too_short(response_text),
         "fallback_triggered":       _flag_fallback_triggered(response_text, fallback_triggered),
-        "hallucination_risk":       _flag_hallucination_risk(response_text, safe_chunks),
-        "low_retrieval_confidence": _flag_low_retrieval_confidence(safe_chunks),
-        "no_chunks_retrieved":      _flag_no_chunks_retrieved(chunks),
+        "hallucination_risk":       _flag_hallucination_risk(response_text, safe_chunks, context_text),
+        "low_retrieval_confidence": not full_kb and _flag_low_retrieval_confidence(safe_chunks),
+        "no_chunks_retrieved":      not full_kb and _flag_no_chunks_retrieved(chunks),
         "response_too_long":        _flag_response_too_long(response_text),
         "repeated_response":        _flag_repeated_response(response_text),
     }
@@ -208,6 +234,8 @@ def evaluate_response(
         "score": score,
         "triggered_flags": triggered,
         "recommendation": recommendation,
+        "answered": not flags["fallback_triggered"],
+        "context": "full_kb" if full_kb else "retrieved",
     }
 
 

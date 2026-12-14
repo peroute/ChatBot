@@ -18,6 +18,22 @@ function next(): string {
   return /^\/[^/\\]/.test(n) && !n.startsWith("/login") ? n : "/";
 }
 
+/** Another app on this server that signs in through KB Curation (AgentScope) and the page to return to there.
+ * Only listed apps on this same site: a crafted link can't send people elsewhere. */
+const SIGN_IN_APPS = /^\/agentscope(\/|\?|$)/;
+
+function back(): string | null {
+  const b = new URLSearchParams(window.location.search).get("back") ?? "";
+  return SIGN_IN_APPS.test(b) && !b.includes("//") ? b : null;
+}
+
+/** To the page sign-in was asked from: in this app, or back to AgentScope (a full page load, outside this app). */
+function go(router: ReturnType<typeof useRouter>) {
+  const b = back();
+  if (b) window.location.href = b;
+  else router.replace(next());
+}
+
 export default function LoginPage() {
   const router = useRouter();
   const [name, setName] = useState("");
@@ -30,7 +46,7 @@ export default function LoginPage() {
   // already signed in (e.g. the login page was bookmarked): go straight in
   useEffect(() => {
     fetch(`${API}/api/me`, { credentials: "include", cache: "no-store" })
-      .then((r) => { if (r.ok) router.replace(next()); })
+      .then((r) => { if (r.ok) go(router); })
       .catch(() => {});
   }, [router]);
 
@@ -48,7 +64,7 @@ export default function LoginPage() {
         const j = await r.json().catch(() => ({}));
         throw new Error(r.status === 401 ? "That name and password don't match. Check both and try again." : j.detail || `Sign-in failed (${r.status})`);
       }
-      router.replace(next());
+      go(router);
     } catch (e) {
       const m = (e as Error).message;
       setErr(m === "Failed to fetch" ? "Can't reach the KB Curation server. Check that you are on the TTU network or VPN." : m);

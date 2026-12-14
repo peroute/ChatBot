@@ -468,6 +468,8 @@ async def _emit_full_kb_trace(
     llm_latency_ms: int,
     total_latency_ms: int,
     guardrail_triggered: bool,
+    eval_result: dict | None = None,
+    log_id: str | None = None,
 ) -> None:
     """Emit the trace that AgentScope reads, for a full-KB-context answer.
 
@@ -521,15 +523,16 @@ async def _emit_full_kb_trace(
             query_raw=question,
             retrieval_result=retrieval_result,
             response_text=answer,
-            eval_result={},
+            eval_result=eval_result or {},
             model_used=full_kb_context_model(),
             llm_latency_ms=llm_latency_ms,
             total_latency_ms=total_latency_ms,
-            fallback_triggered=False,
+            fallback_triggered=not (eval_result or {}).get("answered", True),
             is_llm_error=False,
             cache_hit=False,
             crisis_intercepted=False,
             guardrail_triggered=guardrail_triggered,
+            log_id=log_id,
         )
         trace["reconstructed_context"] = True
         await emit_trace(trace)
@@ -641,6 +644,20 @@ def _full_kb_chunks(agent_name: str) -> list[dict]:
             break
     _full_kb_cache[agent_name] = chunks
     return chunks
+
+
+_full_kb_text_cache: dict[str, tuple[int, str]] = {}
+
+
+def _full_kb_text(agent_name: str, chunks: list[dict]) -> str:
+    """The whole KB as one text, which the evaluator checks a full-context answer against. Kept until the KB changes
+    (a new chunk list), since joining it on every answer would repeat the same work."""
+    cached = _full_kb_text_cache.get(agent_name)
+    if cached and cached[0] == id(chunks):
+        return cached[1]
+    text = "\n".join(c.get("text", "") for c in chunks)
+    _full_kb_text_cache[agent_name] = (id(chunks), text)
+    return text
 
 
 # A KB too large to send whole (an agent with "article_context": True) still gets whole articles, not fragments:
@@ -1884,6 +1901,18 @@ async def _chat_impl(agent_name: str, req: ChatRequest, request: Request, log_id
             if not is_llm_error:
                 add_turn(session_id, req.message, full)
 
+            # Scored against the whole KB the model was given. Before this, full-context answers were never
+            # scored, and their traces carried a score of 0 that looked like a bad answer.
+            eval_result = None
+            if not is_llm_error:
+                try:
+                    eval_result = evaluate_response(
+                        req.message, full, None, False, context_text=_full_kb_text(agent_name, full_chunks),
+                    )
+                except Exception as exc:
+                    logger.warning("Evaluation failed: %s", exc)
+            not_answered = bool(eval_result) and not eval_result.get("answered", True)
+
             if (
                 not is_llm_error
                 and FULL_KB_AUDIT_SAMPLE_RATE > 0
@@ -1906,6 +1935,8 @@ async def _chat_impl(agent_name: str, req: ChatRequest, request: Request, log_id
                     llm_latency_ms=llm_latency_ms,
                     total_latency_ms=int((time.monotonic() - t_request) * 1000),
                     guardrail_triggered=bool(guardrails),
+                    eval_result=eval_result,
+                    log_id=log_id,
                 ))
                 _background_tasks.add(trace_task)
                 trace_task.add_done_callback(_background_tasks.discard)
@@ -1930,10 +1961,10 @@ async def _chat_impl(agent_name: str, req: ChatRequest, request: Request, log_id
                     "tokens_used": 0,
                     "llm_latency_ms": llm_latency_ms,
                     "total_latency_ms": int((time.monotonic() - t_request) * 1000),
-                    "fallback_triggered": False,
+                    "fallback_triggered": not_answered,
                     "source": "full_kb_context",
                 },
-                eval_result=None,
+                eval_result=eval_result,
                 log_id=log_id,
             )
 
@@ -2282,6 +2313,7 @@ async def _chat_impl(agent_name: str, req: ChatRequest, request: Request, log_id
                 cache_hit           = False,
                 crisis_intercepted  = False,
                 guardrail_triggered = bool(guardrails),
+                log_id              = log_id,
             )
             asyncio.create_task(emit_trace(_trace))
         # ─────────────────────────────────────────────────

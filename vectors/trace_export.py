@@ -54,7 +54,48 @@ def _selected_date(date: Optional[str]) -> str:
     return selected
 
 
+def _feedback_by_log_id(date: str) -> dict[str, str]:
+    """Thumbs up/down given on that day's answers ("thumbs_up" | "thumbs_down"), by log id. Feedback is saved on the
+    log record, not the trace, after the trace was written; an answer finished just before midnight is logged on the
+    next day, so that day is read too."""
+    from datetime import timedelta
+
+    from logger import _log_file
+
+    out: dict[str, str] = {}
+    day = datetime.strptime(date, "%Y-%m-%d")
+    for label in (date, (day + timedelta(days=1)).strftime("%Y-%m-%d")):
+        path = _log_file(label)
+        if not path.is_file():
+            continue
+        with path.open("r", encoding="utf-8") as log_file:
+            for line in log_file:
+                if '"feedback": {' not in line and '"feedback":{' not in line:
+                    continue
+                try:
+                    record = json.loads(line)
+                except (json.JSONDecodeError, UnicodeDecodeError):
+                    continue
+                kind = (record.get("feedback") or {}).get("type")
+                if record.get("log_id") and kind:
+                    out[record["log_id"]] = kind
+    return out
+
+
 def _read_traces(agent: str, date: str) -> list[dict]:
+    traces = _read_trace_file(agent, date)
+    if any(t.get("log_id") for t in traces):
+        try:
+            feedback = _feedback_by_log_id(date)
+        except Exception:
+            feedback = {}
+        for t in traces:
+            if t.get("log_id") in feedback:
+                t["feedback"] = feedback[t["log_id"]]
+    return traces
+
+
+def _read_trace_file(agent: str, date: str) -> list[dict]:
     path = TRACE_DIR / agent / f"{date}.jsonl"
     try:
         if not path.is_file():
