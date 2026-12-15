@@ -1,10 +1,10 @@
 "use client";
-import { Pencil, Plus, Search, Send, X } from "lucide-react";
+import { Pencil, Plus, Search, Send } from "lucide-react";
 import { useState, type FormEvent } from "react";
 import { Shell } from "@/components/shell";
-import { Button, Card, ErrorBox, Field, Pill, useToast } from "@/components/ui";
+import { Button, Card, ErrorBox, Field, Modal, Pill, useToast } from "@/components/ui";
 import { api, BASE, useApi } from "@/lib/api";
-import { cn, weekLabel } from "@/lib/utils";
+import { cn, initials, weekLabel } from "@/lib/utils";
 
 type Student = { id: number; name: string; email: string; phone: string | null; status: "invited" | "signed_up";
   changes: { week: string; note: string | null }[] }; // weeks that differ from their normal one, from this week on
@@ -17,7 +17,6 @@ const FILTERS: { key: Filter; label: string }[] = [
   { key: "invited", label: "Invited" },
 ];
 
-const initials = (name: string) => name.split(/\s+/).map((w) => w[0]).join("").slice(0, 2).toUpperCase();
 const showPhone = (p: string) => `(${p.slice(0, 3)}) ${p.slice(3, 6)}-${p.slice(6)}`;
 const inviteText = (s: Student) =>
   `Hi ${s.name.split(/\s+/)[0]}, you've been added to TTU SA Staffing. Sign up with ${s.email} to set the hours you're free: ${window.location.origin}${BASE}/signup`;
@@ -184,20 +183,5 @@ function StudentForm({ form, onClose, onSaved }: { form: Form; onClose: () => vo
         </div>
       </form>
     </Modal>
-  );
-}
-
-function Modal({ title, onClose, children }: { title: string; onClose: () => void; children: React.ReactNode }) {
-  return (
-    <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/40 px-4" onMouseDown={(e) => e.target === e.currentTarget && onClose()}
-      onKeyDown={(e) => e.key === "Escape" && onClose()} role="dialog" aria-modal="true" aria-label={title}>
-      <Card className="rise w-full max-w-[420px] p-6">
-        <div className="mb-4 flex items-center justify-between">
-          <h2 className="text-lg font-bold">{title}</h2>
-          <button onClick={onClose} aria-label="Close" className="rounded-md p-1 text-neutral-500 hover:bg-subtle"><X className="size-4" /></button>
-        </div>
-        {children}
-      </Card>
-    </div>
   );
 }

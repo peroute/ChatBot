@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { hours, markBox, missingHours, SAME, weekMarks, withNormal } from "./slots.ts";
+import { clock, hours, markBox, missingHours, SAME, slotLabel, weekMarks, withNormal } from "./slots.ts";
 
 const BUSY = "0".repeat(90);
 const on = (s) => [...s].flatMap((c, i) => (c === "1" ? [i] : []));
@@ -59,4 +59,12 @@ test("an hour taken off and saved stays off when the normal week drops it and ad
 
 test("an empty copy of an empty normal week fills in with it", () => {
   assert.equal(withNormal(weekMarks(BUSY, BUSY, SAME), markBox(BUSY, 0, 7)), markBox(BUSY, 0, 7));
+});
+
+test("slot labels: day, 12-hour time, half hours", () => {
+  assert.deepEqual([0, 1, 9, 17, 19, 89].map(slotLabel), ["Mon 8:00", "Mon 8:30", "Mon 12:30", "Mon 4:30", "Tue 8:30", "Fri 4:30"]);
+});
+
+test("clock: start of each half hour in a day, up to 5:00", () => {
+  assert.deepEqual([0, 1, 8, 9, 17, 18].map(clock), ["8:00", "8:30", "12:00", "12:30", "4:30", "5:00"]);
 });
