@@ -58,6 +58,11 @@ def clean_week(week: str) -> str:
     return d.isoformat()  # fromisoformat also reads "20261214": one spelling per week, so no duplicate rows
 
 
+def with_normal(marks: str, normal: str) -> str:
+    """A different week as it really is: "-" takes the normal week's slot (twin of withNormal in web/src/lib/slots.ts)."""
+    return "".join(n if m == "-" else m for m, n in zip(marks, normal))
+
+
 def as_json(f: FreeHours) -> dict:
     return {"week": f.week, "slots": f.slots, "note": f.note}
 

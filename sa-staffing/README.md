@@ -1,7 +1,6 @@
 # SA Staffing
 
 Ceasar schedules and manages the support center's Student Assistants; SAs keep their free hours up to date.
-Roadmap: `docs/superpowers/sa-staffing-roadmap.md` · Design: `docs/superpowers/specs/2026-12-11-sa-staffing-design.md`
 
 ## Run locally
 
