@@ -46,7 +46,7 @@ export function Shell({ role, children }: { role: Me["role"]; children: ReactNod
         {me && (
           <div className="ml-auto flex items-center gap-3 text-sm text-neutral-300">
             <span className="hidden sm:inline">{me.name}</span>
-            <button onClick={signOut} className="flex items-center gap-1.5 rounded-md px-2 py-1 text-neutral-400 hover:bg-white/10 hover:text-white">
+            <button onClick={signOut} aria-label="Sign out" className="flex items-center gap-1.5 rounded-md px-2 py-1 text-neutral-400 hover:bg-white/10 hover:text-white">
               <LogOut className="size-4" /><span className="hidden sm:inline">Sign out</span>
             </button>
           </div>

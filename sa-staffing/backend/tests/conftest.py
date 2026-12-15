@@ -21,6 +21,9 @@ def db():
     """A fresh schema on the test database, dropped afterwards."""
     from app.db import Base, SessionLocal, engine
 
+    # if the app was imported before this file, the engine points at the real database
+    if not (engine.url.database or "").endswith("_test"):
+        raise RuntimeError(f"Refusing to wipe {engine.url.database!r}: the test database name must end in _test")
     Base.metadata.drop_all(engine)
     Base.metadata.create_all(engine)
     s = SessionLocal()

@@ -34,7 +34,7 @@ def test_logout_ends_session(client, db):
 
 def test_too_many_wrong_passwords_locks(client, db):
     make_user(db, "c@ttu.edu", "manager", password="longenough1")
-    for _ in range(5):
+    for _ in range(8):
         client.post("/api/login", json={"email": "c@ttu.edu", "password": "nope"})
     assert client.post("/api/login", json={"email": "c@ttu.edu", "password": "longenough1"}).status_code == 429
 

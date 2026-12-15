@@ -1,6 +1,10 @@
+from concurrent.futures import ThreadPoolExecutor
+from datetime import date
+from threading import Barrier, BrokenBarrierError
+
 from sqlalchemy import select
 
-from app.models import User
+from app.models import FreeHours, User
 from tests.conftest import make_user, needs_db
 
 pytestmark = needs_db
@@ -18,6 +22,20 @@ def test_list_is_sorted_and_shows_status(manager_client, db):
     make_user(db, "a@ttu.edu", "sa", name="Ana Cruz")
     rows = manager_client.get("/api/students").json()
     assert [(s["name"], s["status"]) for s in rows] == [("Ana Cruz", "invited"), ("Zoe Adams", "signed_up")]  # Ceasar not listed
+
+
+def test_list_shows_different_weeks_from_this_week_on(manager_client, db, monkeypatch):
+    monkeypatch.setattr("app.free.this_monday", lambda: date(2026, 12, 14))
+    maria = make_user(db, "maria@ttu.edu", "sa", name="Maria", password="longenough1")
+    zoe = make_user(db, "zoe@ttu.edu", "sa", name="Zoe", password="longenough1")
+    make_user(db, "ana@ttu.edu", "sa", name="Ana")  # invited: no free hours at all
+    rows = [(maria, "2026-12-07", "past"), (maria, "2026-12-21", None), (maria, "2026-12-14", "out of town"),
+            (maria, "normal", None), (zoe, "normal", None)]
+    db.add_all([FreeHours(user_id=u.id, week=week, slots="0" * 90, note=note) for u, week, note in rows])
+    db.commit()
+    changes = {s["name"]: s["changes"] for s in manager_client.get("/api/students").json()}
+    assert changes == {"Ana": [], "Zoe": [], "Maria": [{"week": "2026-12-14", "note": "out of town"},
+                                                       {"week": "2026-12-21", "note": None}]}
 
 
 def test_add_without_phone(manager_client):
@@ -162,3 +180,23 @@ def test_fixed_phone_lets_student_sign_up(manager_client):
     manager_client.patch(f"/api/students/{sid}", json={"phone": "8065550199"})
     manager_client.post("/api/logout")
     assert manager_client.post("/api/signup", json=SIGNUP).status_code == 200
+
+
+def test_two_signups_at_the_same_moment_only_one_wins(client, db, monkeypatch):
+    from app import main
+
+    make_user(db, "maria@ttu.edu", "sa")
+    both_in, real = Barrier(2), main.hash_password
+
+    def slow_hash(pw: str) -> str:
+        try:
+            both_in.wait(2)  # hold the first request here so the second can catch up, if nothing stops it
+        except BrokenBarrierError:
+            pass
+        return real(pw)
+
+    monkeypatch.setattr(main, "hash_password", slow_hash)
+    with ThreadPoolExecutor(2) as pool:
+        codes = pool.map(lambda pw: client.post("/api/signup", json={**SIGNUP, "password": pw}).status_code,
+                         ["firstpass11", "secondpass22"])
+    assert sorted(codes) == [200, 409]

@@ -1,0 +1,62 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { hours, markBox, missingHours, SAME, weekMarks, withNormal } from "./slots.ts";
+
+const BUSY = "0".repeat(90);
+const on = (s) => [...s].flatMap((c, i) => (c === "1" ? [i] : []));
+
+test("one slot switches on, then off again", () => {
+  const one = markBox(BUSY, 0, 0);
+  assert.deepEqual(on(one), [0]);
+  assert.equal(markBox(one, 0, 0), BUSY);
+});
+
+test("a drag marks the whole box between its two corners, in any direction", () => {
+  const box = [1, 2, 3, 19, 20, 21]; // Mon and Tue, 8:30 to 10:00
+  for (const [from, to] of [[1, 21], [21, 1], [3, 19], [19, 3]]) assert.deepEqual(on(markBox(BUSY, from, to)), box);
+});
+
+test("starting on a free slot clears the box, and nothing outside it", () => {
+  const out = markBox("1".repeat(90), 89, 70); // Fri 4:30 back to Thu 4:00
+  assert.deepEqual([...out].flatMap((c, i) => (c === "0" ? [i] : [])), [70, 71, 88, 89]);
+  assert.equal(out.length, 90);
+});
+
+test("hours counts half an hour per free slot", () => {
+  assert.equal(hours(BUSY), 0);
+  assert.equal(hours(markBox(BUSY, 0, 2)), 1.5);
+  assert.equal(hours("1".repeat(90)), 45);
+});
+
+test("missing hours are only those free in the normal week and busy now", () => {
+  const normal = markBox(BUSY, 0, 5); // Mon 8:00 to 11:00
+  assert.equal(missingHours(normal, normal), 0);
+  assert.equal(missingHours(markBox(normal, 0, 2), normal), 1.5);
+  assert.equal(missingHours(markBox(BUSY, 18, 23), normal), 3); // moved to Tuesday: extra hours don't cancel missing ones
+});
+
+test("a different week is the normal week with its own differences on top", () => {
+  const before = markBox(BUSY, 0, 7), after = markBox(BUSY, 4, 11); // Mon 8-12, then Mon 10-2
+  const marks = weekMarks(markBox(markBox(before, 6, 6), 18, 18), before, SAME); // not free Mon 11:00, free Tue 8:00
+  assert.deepEqual([...marks].flatMap((m, i) => (m === "-" ? [] : [[i, m]])), [[6, "0"], [18, "1"]]);
+  assert.equal(withNormal(marks, after), markBox(markBox(after, 6, 6), 18, 18));
+});
+
+test("undoing a change leaves no difference, even after a drag that cleared everything", () => {
+  const normal = markBox(BUSY, 0, 7);
+  const cleared = weekMarks(BUSY, normal, SAME);
+  assert.equal(cleared, BUSY); // out of town: hours added to the normal week later don't count that week
+  assert.equal(withNormal(cleared, "1".repeat(90)), BUSY);
+  assert.equal(weekMarks(normal, normal, SAME), SAME);
+});
+
+test("an hour taken off and saved stays off when the normal week drops it and adds it back", () => {
+  const normal = markBox(BUSY, 0, 7), without6 = markBox(normal, 6, 6);
+  const marks = weekMarks(without6, normal, SAME);
+  const edited = weekMarks(markBox(without6, 20, 20), without6, marks); // another edit while the normal week lacks it too
+  assert.equal(withNormal(edited, normal), markBox(without6, 20, 20));
+});
+
+test("an empty copy of an empty normal week fills in with it", () => {
+  assert.equal(withNormal(weekMarks(BUSY, BUSY, SAME), markBox(BUSY, 0, 7)), markBox(BUSY, 0, 7));
+});

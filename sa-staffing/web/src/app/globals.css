@@ -13,7 +13,7 @@
 
 html, body { height: 100%; }
 body { background: #f3f3f3; color: #0a0a0a; font-size: 14px; line-height: 1.5; -webkit-font-smoothing: antialiased; }
-* { border-color: #e5e5e5; }
+@layer base { * { border-color: #e5e5e5; } } /* in a layer, so border-brand and other classes can override it */
 ::selection { background: #cc0000; color: #fff; }
 button { cursor: pointer; }
 button:disabled { cursor: not-allowed; }
