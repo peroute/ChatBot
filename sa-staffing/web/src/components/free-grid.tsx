@@ -22,16 +22,17 @@ export function FreeGrid({ slots, normal, onChange }: { slots: string; normal: s
 
   const start = (e: PointerEvent<HTMLDivElement>) => {
     const i = slotAt(e);
-    if (i === null || e.button !== 0) return; // left click, finger or pen only
+    if (i === null || e.button !== 0 || !e.isPrimary) return; // left click, pen or first finger only
     e.currentTarget.setPointerCapture(e.pointerId); // keep getting moves, and the release, outside the grid too
     drag.current = { from: i, before: slots };
     onChange(markBox(slots, i, i));
   };
   const move = (e: PointerEvent<HTMLDivElement>) => {
-    const i = drag.current && slotAt(e);
-    if (drag.current && i !== null) onChange(markBox(drag.current.before, drag.current.from, i));
+    if (!drag.current || !e.isPrimary) return;
+    const i = slotAt(e);
+    if (i !== null) onChange(markBox(drag.current.before, drag.current.from, i));
   };
-  const stop = () => { drag.current = null; };
+  const stop = (e: PointerEvent<HTMLDivElement>) => { if (e.isPrimary) drag.current = null; };
   // Enter, Space and screen readers click without a pointer (detail 0); real clicks were handled in start()
   const keyClick = (e: MouseEvent<HTMLDivElement>) => {
     const i = (e.target as HTMLElement).dataset.i;

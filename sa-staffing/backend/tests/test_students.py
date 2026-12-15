@@ -1,4 +1,6 @@
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date
+from threading import Barrier, BrokenBarrierError
 
 from sqlalchemy import select
 
@@ -178,3 +180,23 @@ def test_fixed_phone_lets_student_sign_up(manager_client):
     manager_client.patch(f"/api/students/{sid}", json={"phone": "8065550199"})
     manager_client.post("/api/logout")
     assert manager_client.post("/api/signup", json=SIGNUP).status_code == 200
+
+
+def test_two_signups_at_the_same_moment_only_one_wins(client, db, monkeypatch):
+    from app import main
+
+    make_user(db, "maria@ttu.edu", "sa")
+    both_in, real = Barrier(2), main.hash_password
+
+    def slow_hash(pw: str) -> str:
+        try:
+            both_in.wait(2)  # hold the first request here so the second can catch up, if nothing stops it
+        except BrokenBarrierError:
+            pass
+        return real(pw)
+
+    monkeypatch.setattr(main, "hash_password", slow_hash)
+    with ThreadPoolExecutor(2) as pool:
+        codes = pool.map(lambda pw: client.post("/api/signup", json={**SIGNUP, "password": pw}).status_code,
+                         ["firstpass11", "secondpass22"])
+    assert sorted(codes) == [200, 409]

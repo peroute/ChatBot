@@ -69,13 +69,16 @@ function WhenImFree() {
     setDrafts((all) => (all[w] === sent ? Object.fromEntries(Object.entries(all).filter(([k]) => k !== w)) : all));
 
   const save = async () => {
-    const sent = drafts[tab];
     setBusy("save");
     setErr(null);
     try {
-      const row = await api<Week>(`/api/free/${tab}`, { method: "PUT", body: tab === NORMAL ? { slots: sent.slots } : sent });
-      setData((d) => d && (tab === NORMAL ? { ...d, normal: row.slots } : { ...d, weeks: [...d.weeks.filter((w) => w.week !== tab), row] }));
-      dropDraft(tab, sent);
+      // a different week only holds what differs from the normal week, so an unsaved normal week is saved with it
+      for (const week of tab !== NORMAL && unsaved(NORMAL) ? [NORMAL, tab] : [tab]) {
+        const sent = drafts[week];
+        const row = await api<Week>(`/api/free/${week}`, { method: "PUT", body: week === NORMAL ? { slots: sent.slots } : sent });
+        setData((d) => d && (week === NORMAL ? { ...d, normal: row.slots } : { ...d, weeks: [...d.weeks.filter((w) => w.week !== week), row] }));
+        dropDraft(week, sent);
+      }
       toast("Saved · Ceasar will use this when he schedules");
     } catch (e) {
       setErr((e as Error).message);

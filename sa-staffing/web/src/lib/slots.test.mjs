@@ -50,7 +50,7 @@ test("undoing a change leaves no difference, even after a drag that cleared ever
   assert.equal(weekMarks(normal, normal, SAME), SAME);
 });
 
-test("an hour taken off stays off when the normal week drops it and adds it back", () => {
+test("an hour taken off and saved stays off when the normal week drops it and adds it back", () => {
   const normal = markBox(BUSY, 0, 7), without6 = markBox(normal, 6, 6);
   const marks = weekMarks(without6, normal, SAME);
   const edited = weekMarks(markBox(without6, 20, 20), without6, marks); // another edit while the normal week lacks it too

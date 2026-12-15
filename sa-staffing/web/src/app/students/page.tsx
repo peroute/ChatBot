@@ -157,9 +157,11 @@ function StudentForm({ form, onClose, onSaved }: { form: Form; onClose: () => vo
     e.preventDefault();
     setBusy(true);
     try {
-      const body = { name: f.name, email: f.email, phone: f.phone };
-      if (editing) await api(`/api/students/${form.id}`, { method: "PATCH", body });
-      else await api("/api/students", { body });
+      if (editing) {
+        // only what was changed here: the list may be old, and the student may have added their phone since
+        const body = Object.fromEntries(Object.entries(f).filter(([k, v]) => v !== form[k as keyof Form]));
+        await api(`/api/students/${form.id}`, { method: "PATCH", body });
+      } else await api("/api/students", { body: f });
       onSaved(editing ? "Saved" : `${f.name.trim()} added as Invited`);
     } catch (e) {
       setErr((e as Error).message);

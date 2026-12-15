@@ -44,7 +44,7 @@ class LoginIn(BaseModel):
     password: str
 
 
-LOGIN_TRIES, LOGIN_WINDOW = 5, 600  # wrong passwords allowed per email and per address, in this many seconds
+LOGIN_TRIES, LOGIN_WINDOW = 8, 600  # wrong passwords allowed per email and per address, in this many seconds (as kb-curation)
 _login_fails: dict[str, list[float]] = {}
 _login_lock = threading.Lock()
 
@@ -98,7 +98,8 @@ def signup(b: SignupIn, response: Response, db: Session = Depends(get_db)):
         raise HTTPException(422, "Enter your phone number")
     if len(b.password) < MIN_PASSWORD:
         raise HTTPException(422, f"Password must be at least {MIN_PASSWORD} characters")
-    user = db.scalar(select(User).where(User.email == email, User.role == "sa"))
+    # locks the row, so a second sign-up at the same moment waits here and then sees the account exists
+    user = db.scalar(select(User).where(User.email == email, User.role == "sa").with_for_update())
     if not user:  # also a manager's email: sign-up never touches a manager account
         raise HTTPException(403, "Ceasar hasn't added this email yet. Ask him to add you.")
     if user.password_hash:
