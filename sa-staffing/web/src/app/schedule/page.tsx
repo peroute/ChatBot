@@ -4,7 +4,7 @@ import { useMemo, useState, type FormEvent, type ReactNode } from "react";
 import { Shell } from "@/components/shell";
 import { Button, Card, Confirm, ErrorBox, Field, Modal, Pill, useToast } from "@/components/ui";
 import { api, useApi } from "@/lib/api";
-import { clock, PER_DAY, slotLabel } from "@/lib/slots";
+import { clock, hours, PER_DAY, slotLabel } from "@/lib/slots";
 import { cn, initials } from "@/lib/utils";
 
 type Rules = { need: number; min_slots: number; max_slots: number; gap_slots: number; cap_slots: number };
@@ -254,7 +254,7 @@ function Person({ s, red, dim, note, action }: { s: Student; red?: boolean; dim?
       </span>
       <span className="min-w-0 flex-1">
         <span className="block truncate text-sm">{s.name}</span>
-        <span className="block text-xs text-muted">{s.hours} h this week{note && ` · ${note}`}</span>
+        <span className="block text-xs text-muted">{s.hours} h scheduled · {hours(s.free)} h free{note && ` · ${note}`}</span>
       </span>
       {action}
     </div>

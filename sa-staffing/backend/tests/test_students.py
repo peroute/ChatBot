@@ -4,7 +4,7 @@ from threading import Barrier, BrokenBarrierError
 
 from sqlalchemy import select
 
-from app.models import FreeHours, User
+from app.models import FreeHours, Schedule, Shift, User
 from tests.conftest import make_user, needs_db
 
 pytestmark = needs_db
@@ -15,6 +15,16 @@ def test_add_and_list_student(manager_client):
     r = manager_client.post("/api/students", json={"name": "Maria Lopez", "email": "Maria@TTU.edu", "phone": "(806) 555-0101"})
     assert r.status_code == 200 and r.json()["status"] == "invited"
     assert [s["email"] for s in manager_client.get("/api/students").json()] == ["maria@ttu.edu"]
+
+
+def test_list_shows_hours_next_week(manager_client, db, monkeypatch):
+    monkeypatch.setattr("app.free.this_monday", lambda: date(2026, 12, 14))
+    u = make_user(db, "m@ttu.edu", "sa", name="Maria")
+    assert manager_client.get("/api/students").json()[0]["hours_next_week"] is None
+    db.add(Schedule(week="2026-12-21"))
+    db.add_all([Shift(week="2026-12-21", slot=s, user_id=u.id) for s in range(5)])
+    db.commit()
+    assert manager_client.get("/api/students").json()[0]["hours_next_week"] == 2.5
 
 
 def test_list_is_sorted_and_shows_status(manager_client, db):
