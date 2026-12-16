@@ -48,7 +48,7 @@ def get_rules(db: Session = Depends(get_db)):
 def save_rules(b: RulesIn, db: Session = Depends(get_db)):
     """Applies to new drafts and Redraft only; schedules already made stay as they are."""
     ok = (1 <= b.need <= 30 and 1 <= b.min_slots <= b.max_slots <= PER_DAY  # a shift fits in one day
-          and 0 <= b.gap_slots <= 16 and 1 <= b.cap_slots <= 58)  # 58 slots = 29 h, TTU's limit on breaks
+          and 1 <= b.gap_slots <= 16 and b.min_slots <= b.cap_slots <= 58)  # cap fits one shortest shift; 58 slots = 29 h, TTU's limit on breaks
     if not ok:
         raise HTTPException(422, "Check the draft rules")
     r = db.get(DraftRules, 1)

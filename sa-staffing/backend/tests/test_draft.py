@@ -100,7 +100,7 @@ def test_same_input_same_draft():
 
 def test_custom_rules():
     free, names = people(7, day_span(0, 0, 18))
-    rules = Rules(need=3, min_slots=2, max_slots=4, gap_slots=0, cap_slots=6)
+    rules = Rules(need=3, min_slots=2, max_slots=4, gap_slots=1, cap_slots=6)
     r = draft(free, names, rules)
     check_rules(r, free, rules)
     assert [per_slot(r)[i] for i in range(18)] == [3] * 12 + [2, 3, 1] + [0] * 3  # 42 slots = 7 x 6; someone at the max waits a slot before restarting

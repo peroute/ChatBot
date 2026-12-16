@@ -169,8 +169,9 @@ def test_rules_default_then_save(sched_client, db):
 
 
 @pytest.mark.parametrize("bad", [{"need": 0}, {"need": 31}, {"min_slots": 0}, {"max_slots": 3, "min_slots": 4},
-                                 {"max_slots": 19}, {"gap_slots": -1}, {"gap_slots": 17}, {"cap_slots": 0},
-                                 {"cap_slots": 59}])
+                                 {"max_slots": 19}, {"gap_slots": 0}, {"gap_slots": 17}, {"cap_slots": 0},
+                                 {"cap_slots": 59},
+                                 {"cap_slots": 3}])  # cap under the 2 h minimum: nobody could ever start
 def test_rules_bad_values(sched_client, db, bad):
     r = sched_client.put("/api/schedule/rules", json=DEFAULTS | bad)
     assert r.status_code == 422 and r.json()["detail"] == "Check the draft rules"

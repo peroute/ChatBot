@@ -62,6 +62,7 @@ function Schedule() {
       if (done) toast(done);
     } catch (e) {
       setErr((e as Error).message);
+      reload(); // the week may have changed in another tab (e.g. published there): show it as it is now
     } finally {
       setBusy(false);
     }
@@ -85,9 +86,9 @@ function Schedule() {
       <div className="mb-3.5 flex flex-wrap items-center gap-2.5">
         <h1 className="text-xl font-bold">Schedule</h1>
         <div className="flex h-9 items-center rounded-lg border border-neutral-300 bg-white font-semibold">
-          <button onClick={() => go(-1)} aria-label="Previous week" className="h-full rounded-l-lg px-2 hover:bg-subtle"><ChevronLeft className="size-4" /></button>
+          <button onClick={() => go(-1)} disabled={busy} aria-label="Previous week" className="h-full rounded-l-lg px-2 hover:bg-subtle disabled:opacity-30"><ChevronLeft className="size-4" /></button>
           <span className="px-1 text-sm">{weekRange(week)}</span>
-          <button onClick={() => go(1)} disabled={week >= next} aria-label="Next week" className="h-full rounded-r-lg px-2 hover:bg-subtle disabled:opacity-30">
+          <button onClick={() => go(1)} disabled={busy || week >= next} aria-label="Next week" className="h-full rounded-r-lg px-2 hover:bg-subtle disabled:opacity-30">
             <ChevronRight className="size-4" />
           </button>
         </div>
@@ -304,7 +305,7 @@ function RulesDialog({ onClose, onSaved }: { onClose: () => void; onSaved: () =>
             <Field label="Shortest shift (h)" type="number" min={0.5} max={9} step={0.5} required value={f.min_slots} onChange={set("min_slots")} />
             <Field label="Longest shift (h)" type="number" min={0.5} max={9} step={0.5} required value={f.max_slots} onChange={set("max_slots")} />
           </div>
-          <Field label="Gap between shifts on the same day (h)" type="number" min={0} max={8} step={0.5} required value={f.gap_slots} onChange={set("gap_slots")} />
+          <Field label="Gap between shifts on the same day (h)" type="number" min={0.5} max={8} step={0.5} required value={f.gap_slots} onChange={set("gap_slots")} />
           <Field label="Most hours a week per student" type="number" min={0.5} max={29} step={0.5} required value={f.cap_slots} onChange={set("cap_slots")} />
           {Number(f.cap_slots) > 20 && <ErrorBox>Only allowed on breaks and in summer. F-1/J-1 students must stay at 20.</ErrorBox>}
           <p className="text-xs text-muted">Applies to new drafts. Press Redraft to use it on this week.</p>
