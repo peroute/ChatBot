@@ -78,7 +78,7 @@ function Schedule() {
   const slot = picked ?? Math.max(0, shown?.slots.findIndex((p) => p.length < need) ?? 0);
   const open = shown?.editable && shown.exists && !shown.published_at;
   const published = shown?.published_at &&
-    new Date(shown.published_at).toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "America/Chicago" });
+    new Date(shown.published_at).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZone: "America/Chicago" });
 
   return (
     <>
@@ -97,6 +97,9 @@ function Schedule() {
           <Button onClick={() => setRulesOpen(true)}><SlidersHorizontal className="size-4" />Draft rules</Button>
           {open && <Button variant="ghost" onClick={redraft} disabled={busy}><RotateCw className="size-4" />Redraft</Button>}
           {open && <Button variant="primary" busy={busy} onClick={() => act(`/api/schedule/${week}/publish`, "POST", "Published")}>Accept &amp; publish</Button>}
+          {published && shown.editable && (
+            <Button busy={busy} onClick={() => act(`/api/schedule/${week}/unpublish`, "POST", "Unpublished: edit, then publish again")}>Unpublish</Button>
+          )}
         </div>
       </div>
 
@@ -167,7 +170,7 @@ function Grid({ view, need, selected, onSelect }: { view: View; need: number; se
         <span className="rounded-full bg-brand px-2.5 py-0.5 text-[11px] font-bold text-white">under {need}</span>
         <span className="rounded-full border border-line bg-white px-2.5 py-0.5 text-[11px] font-bold text-neutral-600">exactly {need}</span>
         <span className="rounded-full bg-[#1a1a1a] px-2.5 py-0.5 text-[11px] font-bold text-white">extra</span>
-        <span>· Minimum {need} per half hour, 8 AM – 5 PM · click a half hour to change who&apos;s on</span>
+        <span>· Minimum {need} per half hour, 8 AM – 5 PM · {view.published_at && view.editable ? "Unpublish to change who's on" : "click a half hour to change who's on"}</span>
       </div>
     </Card>
   );
@@ -203,7 +206,7 @@ function Panel({ view, slot, busy, onAdd, onRemove }: { view: View; slot: number
   const fewest = (a: Student, b: Student) => a.hours - b.hours || a.name.localeCompare(b.name);
   const free = rest.filter((s) => s.free[slot] === "1").sort(fewest);
   const notFree = rest.filter((s) => s.free[slot] !== "1").sort(fewest);
-  const edit = view.editable;
+  const edit = view.editable && !view.published_at; // a published week is locked until Unpublish
   const count = on.size;
   const capNote = (s: Student) => (s.hours >= capH ? `at ${capH} h` : undefined);
   const add = (s: Student, notFree?: boolean) => edit && (

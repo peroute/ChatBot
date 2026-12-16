@@ -57,7 +57,7 @@ class Schedule(Base):
 
     __tablename__ = "schedules"
     week: Mapped[str] = mapped_column(String(10), primary_key=True)  # that week's Monday, "2026-12-21"; one draft per week
-    published_at: Mapped[datetime | None] = mapped_column(TS)  # None = draft; the first publish time is kept
+    published_at: Mapped[datetime | None] = mapped_column(TS)  # None = draft; otherwise the latest publish time
 
 
 class Shift(Base):

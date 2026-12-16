@@ -112,14 +112,17 @@ def week_view(db: Session, week: str, editable: bool) -> dict:
             "slots": slots, "students": students, "rules": asdict(current_rules(db))}
 
 
-def open_week(db: Session, week: str) -> tuple[str, Schedule]:
-    """For changes: the week must be this or next, and already opened (drafted)."""
+def open_week(db: Session, week: str, unpublished: bool = False) -> tuple[str, Schedule]:
+    """For changes: the week must be this or next, and already opened (drafted).
+    unpublished: also refuse a published week, so students only ever see what Ceasar published."""
     week, editable = check_week(week)
     if not editable:
         raise HTTPException(422, "Past weeks can't be changed")
     s = db.get(Schedule, week)
     if not s:
         raise HTTPException(404, "Open the week first")
+    if unpublished and s.published_at:
+        raise HTTPException(409, "Unpublish first")
     return week, s
 
 
@@ -140,9 +143,7 @@ def get_week(week: str, db: Session = Depends(get_db)):
 @router.post("/{week}/redraft")
 def redraft(week: str, db: Session = Depends(get_db)):
     """Start over from the current free hours and rules. Ceasar's edits to this week are lost (the page asks first)."""
-    week, s = open_week(db, week)
-    if s.published_at:
-        raise HTTPException(409, "Already published")
+    week, _ = open_week(db, week, unpublished=True)
     db.execute(delete(Shift).where(Shift.week == week))
     add_draft(db, week)
     db.commit()
@@ -160,7 +161,7 @@ def check_slot(db: Session, slot: int, user_id: int) -> None:
 @router.put("/{week}/slots/{slot}/{user_id}")
 def add_to_slot(week: str, slot: int, user_id: int, db: Session = Depends(get_db)):
     """Ceasar puts someone on a slot, even if they aren't free or are over the cap: his call."""
-    week, _ = open_week(db, week)
+    week, _ = open_week(db, week, unpublished=True)
     check_slot(db, slot, user_id)
     if not db.get(Shift, (week, slot, user_id)):
         db.add(Shift(week=week, slot=slot, user_id=user_id))
@@ -173,7 +174,7 @@ def add_to_slot(week: str, slot: int, user_id: int, db: Session = Depends(get_db
 
 @router.delete("/{week}/slots/{slot}/{user_id}")
 def remove_from_slot(week: str, slot: int, user_id: int, db: Session = Depends(get_db)):
-    week, _ = open_week(db, week)
+    week, _ = open_week(db, week, unpublished=True)
     check_slot(db, slot, user_id)
     db.execute(delete(Shift).where(Shift.week == week, Shift.slot == slot, Shift.user_id == user_id))
     db.commit()
@@ -182,9 +183,17 @@ def remove_from_slot(week: str, slot: int, user_id: int, db: Session = Depends(g
 
 @router.post("/{week}/publish")
 def publish(week: str, db: Session = Depends(get_db)):
-    """Pressing it again keeps the first publish time. The week stays editable."""
+    """Locks the week. The time is the latest publish, so it changes after Unpublish and publish again."""
     week, s = open_week(db, week)
-    if not s.published_at:
-        s.published_at = now()
-        db.commit()
+    s.published_at = now()
+    db.commit()
+    return week_view(db, week, True)
+
+
+@router.post("/{week}/unpublish")
+def unpublish(week: str, db: Session = Depends(get_db)):
+    """Back to a draft Ceasar can edit or redraft; students stop seeing it until he publishes again."""
+    week, s = open_week(db, week)
+    s.published_at = None
+    db.commit()
     return week_view(db, week, True)

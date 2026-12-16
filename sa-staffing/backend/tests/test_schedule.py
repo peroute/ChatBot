@@ -115,14 +115,40 @@ def test_redraft_only_that_week(sched_client, db):
     assert sched_client.get(f"/api/schedule/{THIS}").json()["slots"][0] == [u]
 
 
-def test_publish_then_redraft_409(sched_client, db):
+def test_published_week_is_locked(sched_client, db):
+    [u] = add_sas(db, 1)
+    sched_client.get(f"/api/schedule/{NEXT}")
+    assert sched_client.post(f"/api/schedule/{NEXT}/publish").json()["published_at"]
+    r = sched_client.post(f"/api/schedule/{NEXT}/redraft")
+    assert r.status_code == 409 and r.json()["detail"] == "Unpublish first"
+    for method in ("PUT", "DELETE"):
+        r = sched_client.request(method, f"/api/schedule/{NEXT}/slots/0/{u}")
+        assert r.status_code == 409 and r.json()["detail"] == "Unpublish first"
+
+
+def test_unpublish_reopens_week(sched_client, db):
     [u] = add_sas(db, 1, NONE)
     sched_client.get(f"/api/schedule/{NEXT}")
-    first = sched_client.post(f"/api/schedule/{NEXT}/publish").json()["published_at"]
-    assert first and sched_client.post(f"/api/schedule/{NEXT}/publish").json()["published_at"] == first
-    r = sched_client.post(f"/api/schedule/{NEXT}/redraft")
-    assert r.status_code == 409 and r.json()["detail"] == "Already published"
+    sched_client.post(f"/api/schedule/{NEXT}/publish")
+    assert sched_client.post(f"/api/schedule/{NEXT}/unpublish").json()["published_at"] is None
     assert sched_client.put(f"/api/schedule/{NEXT}/slots/0/{u}").json()["slots"][0] == [u]
+    assert sched_client.post(f"/api/schedule/{NEXT}/redraft").status_code == 200
+
+
+def test_republish_updates_time(sched_client, db, monkeypatch):
+    from datetime import datetime, timezone
+
+    sched_client.get(f"/api/schedule/{NEXT}")
+    monkeypatch.setattr("app.schedule.now", lambda: datetime(2026, 12, 15, 14, 0, tzinfo=timezone.utc))
+    assert sched_client.post(f"/api/schedule/{NEXT}/publish").json()["published_at"] == "2026-12-15T14:00:00+00:00"
+    sched_client.post(f"/api/schedule/{NEXT}/unpublish")
+    monkeypatch.setattr("app.schedule.now", lambda: datetime(2026, 12, 16, 9, 30, tzinfo=timezone.utc))
+    assert sched_client.post(f"/api/schedule/{NEXT}/publish").json()["published_at"] == "2026-12-16T09:30:00+00:00"
+
+
+def test_unpublish_past_week_refused(sched_client):
+    r = sched_client.post(f"/api/schedule/{PAST}/unpublish")
+    assert r.status_code == 422 and r.json()["detail"] == "Past weeks can't be changed"
 
 
 def test_uses_different_week(sched_client, db):
