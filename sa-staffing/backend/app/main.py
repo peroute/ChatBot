@@ -8,12 +8,12 @@ from contextlib import asynccontextmanager
 from fastapi import APIRouter, Cookie, Depends, FastAPI, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from .config import WEB_ORIGIN
 from .db import Base, engine, get_db
-from . import free, schedule, students
+from . import free, schedule, settings, students
 from .models import LoginSession, User, now
 from .users import (COOKIE, DUMMY_HASH, MIN_PASSWORD, current_user, hash_password, norm_email, start_session, token_hash,
                     verify_password)
@@ -125,7 +125,27 @@ def me(user: User = Depends(current_user)):
     return {"id": user.id, "name": user.name, "email": user.email, "role": user.role}
 
 
+class PasswordIn(BaseModel):
+    current: str
+    new: str
+
+
+@api.post("/api/me/password")
+def change_password(b: PasswordIn, user: User = Depends(current_user), sa_session: str | None = Cookie(default=None),
+                    db: Session = Depends(get_db)):
+    """Change your own password. Every other browser signed in as you is signed out; this one stays."""
+    if not verify_password(b.current, user.password_hash or ""):
+        raise HTTPException(400, "Wrong password")
+    if len(b.new) < MIN_PASSWORD:
+        raise HTTPException(422, f"Use at least {MIN_PASSWORD} characters")
+    user.password_hash = hash_password(b.new)
+    db.execute(delete(LoginSession).where(LoginSession.user_id == user.id, LoginSession.token_hash != token_hash(sa_session or "")))
+    db.commit()
+    return {"ok": True}
+
+
 app.include_router(api)
 app.include_router(students.router)
 app.include_router(free.router)
 app.include_router(schedule.router)
+app.include_router(settings.router)

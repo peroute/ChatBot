@@ -79,3 +79,12 @@ class DraftRules(Base):
     max_slots: Mapped[int]
     gap_slots: Mapped[int]
     cap_slots: Mapped[int]
+
+
+class Settings(Base):
+    """Ceasar's gap settings. At most one row (id 1); none = Manual and no notice."""
+
+    __tablename__ = "settings"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    auto_fill: Mapped[bool]  # True = text free students as soon as someone can't make it
+    notice_hours: Mapped[int]  # students can't drop a shift inside this many hours of its start; 0 = until it starts

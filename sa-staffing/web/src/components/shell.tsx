@@ -1,5 +1,5 @@
 "use client";
-import { LogOut } from "lucide-react";
+import { LogOut, Settings } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, type ReactNode } from "react";
@@ -13,11 +13,11 @@ const TABS: Record<Me["role"], { href: string; label: string }[]> = {
 };
 
 /** Signed-in pages: black top bar with a scarlet edge, tabs for the person's role, sign out.
- *  `role` is who the page is for; anyone else is sent to their own home page. */
-export function Shell({ role, children }: { role: Me["role"]; children: ReactNode }) {
+ *  `role` is who the page is for; anyone else is sent to their own home page. No `role` = any signed-in person. */
+export function Shell({ role, children }: { role?: Me["role"]; children: ReactNode }) {
   const path = usePathname();
   const { data: me, error } = useApi<Me>("/api/me"); // a 401 here sends the browser to /login
-  const wrongPage = me && me.role !== role;
+  const wrongPage = me && role && me.role !== role;
   useEffect(() => {
     if (wrongPage) window.location.replace(BASE + homeFor(me.role));
   }, [wrongPage, me]);
@@ -46,6 +46,9 @@ export function Shell({ role, children }: { role: Me["role"]; children: ReactNod
         {me && (
           <div className="ml-auto flex items-center gap-3 text-sm text-neutral-300">
             <span className="hidden sm:inline">{me.name}</span>
+            <Link href="/settings" aria-label="Settings" className={cn("flex items-center gap-1.5 rounded-md px-2 py-1 hover:bg-white/10 hover:text-white", path === "/settings" ? "text-white" : "text-neutral-400")}>
+              <Settings className="size-4" /><span className="hidden sm:inline">Settings</span>
+            </Link>
             <button onClick={signOut} aria-label="Sign out" className="flex items-center gap-1.5 rounded-md px-2 py-1 text-neutral-400 hover:bg-white/10 hover:text-white">
               <LogOut className="size-4" /><span className="hidden sm:inline">Sign out</span>
             </button>
