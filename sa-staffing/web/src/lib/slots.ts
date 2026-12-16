@@ -32,3 +32,14 @@ export function weekMarks(slots: string, normal: string, before: string): string
   const old = withNormal(before, normal);
   return [...slots].map((s, i) => (s === old[i] ? before[i] : s === normal[i] ? "-" : s)).join("");
 }
+
+const DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri"];
+
+/** Half hour n of a day (0 = 8:00, 18 = 5:00, the end of the day) → "8:00", 12-hour time. */
+export function clock(n: number): string {
+  const h = 8 + Math.floor(n / 2);
+  return `${h > 12 ? h - 12 : h}:${n % 2 ? "30" : "00"}`;
+}
+
+/** Slot 0 → "Mon 8:00", slot 19 → "Tue 8:30". */
+export const slotLabel = (i: number) => `${DAYS[Math.floor(i / PER_DAY)]} ${clock(i % PER_DAY)}`;

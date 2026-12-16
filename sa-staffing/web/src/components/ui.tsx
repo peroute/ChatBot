@@ -1,5 +1,5 @@
 "use client";
-import { AlertCircle, Loader2 } from "lucide-react";
+import { AlertCircle, Loader2, X } from "lucide-react";
 import { createContext, useCallback, useContext, useState, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode } from "react";
 import { cn } from "@/lib/utils";
 
@@ -77,6 +77,35 @@ export function AuthCard({ title, subtitle, children }: { title: string; subtitl
         <div className="mt-6">{children}</div>
       </div>
     </main>
+  );
+}
+
+// ── Dialog: closes on Escape, the ✕, or a click outside ───────────────────────
+export function Modal({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
+  return (
+    <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/40 px-4" onMouseDown={(e) => e.target === e.currentTarget && onClose()}
+      onKeyDown={(e) => e.key === "Escape" && onClose()} role="dialog" aria-modal="true" aria-label={title}>
+      <Card className="rise w-full max-w-[420px] p-6">
+        <div className="mb-4 flex items-center justify-between">
+          <h2 className="text-lg font-bold">{title}</h2>
+          <button onClick={onClose} aria-label="Close" className="rounded-md p-1 text-neutral-500 hover:bg-subtle"><X className="size-4" /></button>
+        </div>
+        {children}
+      </Card>
+    </div>
+  );
+}
+
+/** "Are you sure?" in the app's own style. Cancel has focus, so Enter never confirms by accident. */
+export function Confirm({ title, children, ok, onOk, onClose }: { title: string; children: ReactNode; ok: string; onOk: () => void; onClose: () => void }) {
+  return (
+    <Modal title={title} onClose={onClose}>
+      <div className="text-sm text-muted">{children}</div>
+      <div className="mt-5 flex justify-end gap-2">
+        <Button autoFocus onClick={onClose}>Cancel</Button>
+        <Button variant="primary" onClick={() => { onClose(); onOk(); }}>{ok}</Button>
+      </div>
+    </Modal>
   );
 }
 

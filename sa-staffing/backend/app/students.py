@@ -2,16 +2,17 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from datetime import timedelta
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from . import free
 from .db import get_db
-from .models import FreeHours, User
+from .models import FreeHours, Schedule, Shift, User
 from .users import norm_email, norm_phone, require_manager
 
 router = APIRouter(prefix="/api/students", dependencies=[Depends(require_manager)])
@@ -53,12 +54,16 @@ def as_json(u: User) -> dict:
 
 @router.get("")
 def list_students(db: Session = Depends(get_db)):
-    """Every student, with the weeks from this one on that differ from their normal week."""
+    """Every student, with the weeks from this one on that differ from their normal week,
+    and their hours in next week's schedule (None until that week is opened)."""
     changes = defaultdict(list)  # by student, from one query instead of one per student
     for f in db.scalars(select(FreeHours).where(FreeHours.week != free.NORMAL, FreeHours.week >= free.this_monday().isoformat())
                         .order_by(FreeHours.week)):
         changes[f.user_id].append({"week": f.week, "note": f.note})
-    return [as_json(u) | {"changes": changes[u.id]}
+    nxt = (free.this_monday() + timedelta(days=7)).isoformat()
+    slots = dict(db.execute(select(Shift.user_id, func.count()).where(Shift.week == nxt).group_by(Shift.user_id)).all())
+    opened = db.get(Schedule, nxt) is not None
+    return [as_json(u) | {"changes": changes[u.id], "hours_next_week": slots.get(u.id, 0) / 2 if opened else None}
             for u in db.scalars(select(User).where(User.role == "sa").order_by(User.name))]
 
 

@@ -1,13 +1,14 @@
 "use client";
-import { Pencil, Plus, Search, Send, X } from "lucide-react";
+import { Pencil, Plus, Search, Send } from "lucide-react";
 import { useState, type FormEvent } from "react";
 import { Shell } from "@/components/shell";
-import { Button, Card, ErrorBox, Field, Pill, useToast } from "@/components/ui";
+import { Button, Card, ErrorBox, Field, Modal, Pill, useToast } from "@/components/ui";
 import { api, BASE, useApi } from "@/lib/api";
-import { cn, weekLabel } from "@/lib/utils";
+import { cn, initials, weekLabel } from "@/lib/utils";
 
 type Student = { id: number; name: string; email: string; phone: string | null; status: "invited" | "signed_up";
-  changes: { week: string; note: string | null }[] }; // weeks that differ from their normal one, from this week on
+  changes: { week: string; note: string | null }[]; // weeks that differ from their normal one, from this week on
+  hours_next_week: number | null }; // null until next week's schedule is opened
 type Filter = "all" | Student["status"];
 type Form = { id?: number; name: string; email: string; phone: string };
 
@@ -17,7 +18,6 @@ const FILTERS: { key: Filter; label: string }[] = [
   { key: "invited", label: "Invited" },
 ];
 
-const initials = (name: string) => name.split(/\s+/).map((w) => w[0]).join("").slice(0, 2).toUpperCase();
 const showPhone = (p: string) => `(${p.slice(0, 3)}) ${p.slice(3, 6)}-${p.slice(6)}`;
 const inviteText = (s: Student) =>
   `Hi ${s.name.split(/\s+/)[0]}, you've been added to TTU SA Staffing. Sign up with ${s.email} to set the hours you're free: ${window.location.origin}${BASE}/signup`;
@@ -88,6 +88,7 @@ function Students() {
                 <th className="px-4 py-2.5 font-semibold">Phone</th>
                 <th className="px-4 py-2.5 font-semibold">Account</th>
                 <th className="px-4 py-2.5 font-semibold">Different weeks</th>
+                <th className="px-4 py-2.5 text-right font-semibold">Hours next week</th>
                 <th className="px-4 py-2.5"><span className="sr-only">Actions</span></th>
               </tr>
             </thead>
@@ -112,6 +113,7 @@ function Students() {
                     ))}
                     {s.changes.length === 0 && s.status === "signed_up" && <span className="text-muted">Normal</span>}
                   </td>
+                  <td className="px-4 py-3 text-right tabular-nums">{s.hours_next_week ?? ""}</td>
                   <td className="px-4 py-3">
                     <div className="flex justify-end gap-2">
                       {s.status === "invited" && <Button variant="ghost" className="h-8 px-2.5 text-xs" onClick={() => copyInvite(s)}><Send className="size-3.5" />Copy invite</Button>}
@@ -123,7 +125,7 @@ function Students() {
                 </tr>
               ))}
               {shown.length === 0 && (
-                <tr><td colSpan={5} className="px-4 py-10 text-center text-sm text-muted">
+                <tr><td colSpan={6} className="px-4 py-10 text-center text-sm text-muted">
                   {all.length === 0 ? "No students yet. Add one to send them an invite." : "No students match."}
                 </td></tr>
               )}
@@ -184,20 +186,5 @@ function StudentForm({ form, onClose, onSaved }: { form: Form; onClose: () => vo
         </div>
       </form>
     </Modal>
-  );
-}
-
-function Modal({ title, onClose, children }: { title: string; onClose: () => void; children: React.ReactNode }) {
-  return (
-    <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/40 px-4" onMouseDown={(e) => e.target === e.currentTarget && onClose()}
-      onKeyDown={(e) => e.key === "Escape" && onClose()} role="dialog" aria-modal="true" aria-label={title}>
-      <Card className="rise w-full max-w-[420px] p-6">
-        <div className="mb-4 flex items-center justify-between">
-          <h2 className="text-lg font-bold">{title}</h2>
-          <button onClick={onClose} aria-label="Close" className="rounded-md p-1 text-neutral-500 hover:bg-subtle"><X className="size-4" /></button>
-        </div>
-        {children}
-      </Card>
-    </div>
   );
 }

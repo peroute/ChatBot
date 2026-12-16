@@ -1,4 +1,4 @@
-"""Data model: people (Ceasar and the Student Assistants), their sign-in sessions, and when students are free."""
+"""Data model: people (Ceasar and the Student Assistants), their sign-in sessions, when students are free, and the schedule."""
 from __future__ import annotations
 
 from datetime import datetime, timezone
@@ -50,3 +50,32 @@ class FreeHours(Base):
     slots: Mapped[str] = mapped_column(String(90))  # "1" free, "0" not, "-" same as the normal week; half hours, Mon 8:00 first, 18 a day
     note: Mapped[str | None] = mapped_column(String(60))
     updated_at: Mapped[datetime] = mapped_column(TS, default=now, onupdate=now)
+
+
+class Schedule(Base):
+    """One week of the schedule. A draft until Ceasar publishes it."""
+
+    __tablename__ = "schedules"
+    week: Mapped[str] = mapped_column(String(10), primary_key=True)  # that week's Monday, "2026-12-21"; one draft per week
+    published_at: Mapped[datetime | None] = mapped_column(TS)  # None = draft; otherwise the latest publish time
+
+
+class Shift(Base):
+    """One person on one half hour. The key on all three columns means nobody is on a slot twice."""
+
+    __tablename__ = "shifts"
+    week: Mapped[str] = mapped_column(ForeignKey("schedules.week", ondelete="CASCADE"), primary_key=True)
+    slot: Mapped[int] = mapped_column(primary_key=True)  # 0-89, same numbering as free hours
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+
+
+class DraftRules(Base):
+    """Ceasar's draft rules, in half-hour slots. At most one row (id 1); none = the defaults in draft.Rules."""
+
+    __tablename__ = "draft_rules"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    need: Mapped[int]
+    min_slots: Mapped[int]
+    max_slots: Mapped[int]
+    gap_slots: Mapped[int]
+    cap_slots: Mapped[int]

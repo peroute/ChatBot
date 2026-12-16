@@ -8,7 +8,7 @@ import { cn } from "@/lib/utils";
 import { Brand, ErrorBox, Toaster } from "./ui";
 
 const TABS: Record<Me["role"], { href: string; label: string }[]> = {
-  manager: [{ href: "/students", label: "Students" }],
+  manager: [{ href: "/students", label: "Students" }, { href: "/schedule", label: "Schedule" }],
   sa: [{ href: "/my-schedule", label: "My schedule" }],
 };
 
