@@ -6,6 +6,7 @@
 #   SA_BASE_PATH        sub-path the web app is served under, e.g. /sa-staffing
 #   SA_PUBLIC_API_URL   URL the browser uses for the API, e.g. /sa-staffing-api
 #   SA_WEB_ORIGIN       public origin of the web app, for CORS
+#   TWILIO_ACCOUNT_SID / TWILIO_AUTH_TOKEN / TWILIO_FROM   optional; texts are only logged without them
 #   SA_WEB_PORT / SA_API_PORT   host ports, bound to 127.0.0.1 only
 name: sa-staffing
 
@@ -30,6 +31,10 @@ services:
     environment:
       DATABASE_URL: postgresql+psycopg://sa_staffing:${SA_DB_PASSWORD:-sa_staffing}@db:5432/sa_staffing
       WEB_ORIGIN: ${SA_WEB_ORIGIN:-http://localhost:3020}
+      BASE_PATH: ${SA_BASE_PATH:-}
+      TWILIO_ACCOUNT_SID: ${TWILIO_ACCOUNT_SID:-}
+      TWILIO_AUTH_TOKEN: ${TWILIO_AUTH_TOKEN:-}
+      TWILIO_FROM: ${TWILIO_FROM:-}
     ports:
       - "127.0.0.1:${SA_API_PORT:-8020}:8000"
     depends_on:

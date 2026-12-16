@@ -41,3 +41,12 @@ cp .env.example .env                    # then set SA_DB_PASSWORD (and the URLs/
 docker compose up -d --build            # API on 127.0.0.1:8020, web on 127.0.0.1:3020
 docker compose exec api python -m app.users add-manager "Ceasar Name" ceasar@ttu.edu "806 555 0100"
 ```
+
+## Texts (Twilio)
+
+The app texts students and Ceasar through Twilio. Set three keys in `backend/.env` (local) or `sa-staffing/.env` (Docker):
+
+- `TWILIO_ACCOUNT_SID` and `TWILIO_AUTH_TOKEN`: on the Twilio Console home page.
+- `TWILIO_FROM`: your Twilio phone number, like `+18065550100` (Console > Phone Numbers).
+
+Without all three, nothing is sent. Each text is only written to the log.
