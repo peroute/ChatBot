@@ -1,6 +1,7 @@
 """SA Staffing API."""
 from __future__ import annotations
 
+import logging
 import threading
 import time
 from contextlib import asynccontextmanager
@@ -17,6 +18,10 @@ from . import free, schedule, settings, shifts, students
 from .models import LoginSession, User, now
 from .users import (COOKIE, DUMMY_HASH, MIN_PASSWORD, current_user, hash_password, norm_email, start_session, token_hash,
                     verify_password)
+
+
+logging.basicConfig(format="%(levelname)s:     %(name)s - %(message)s")
+logging.getLogger("app").setLevel(logging.INFO)  # show our own info lines, e.g. a text not sent because there are no Twilio keys
 
 
 @asynccontextmanager

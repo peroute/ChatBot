@@ -89,3 +89,16 @@ class Settings(Base):
     auto_fill: Mapped[bool]  # True = text free students as soon as someone can't make it
     notice_hours: Mapped[int]  # students can't drop a shift inside this many hours of its start; 0 = until it starts
     allow_pickups: Mapped[bool]  # True = students may pick up slots that are short of people (the draft rule)
+
+
+class Alert(Base):
+    """A student can't make a shift they dropped. Stays on Ceasar's list until he dismisses it."""
+
+    __tablename__ = "alerts"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    week: Mapped[str] = mapped_column(String(10))
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    first_slot: Mapped[int]
+    last_slot: Mapped[int]
+    created_at: Mapped[datetime] = mapped_column(TS, default=now)
+    dismissed_at: Mapped[datetime | None] = mapped_column(TS)  # None = still on Ceasar's list

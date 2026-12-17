@@ -1,7 +1,7 @@
 "use client";
 import { useState, type CSSProperties } from "react";
 import { Shell } from "@/components/shell";
-import { Button, Card, ErrorBox, useToast } from "@/components/ui";
+import { Button, Card, Confirm, ErrorBox, useToast } from "@/components/ui";
 import { api, useApi } from "@/lib/api";
 import { centralNow, elapsed, PER_DAY, times, type Now } from "@/lib/slots";
 import { cn } from "@/lib/utils";
@@ -44,6 +44,7 @@ export default function MyShiftsPage() {
   const [tab, setTab] = useState(0); // 0 this week, 1 next
   const [sel, setSel] = useState<string | null>(null); // "m-<first>" your shift, "o-<first>" an open spot
   const [busy, setBusy] = useState(false);
+  const [asking, setAsking] = useState(false); // the "Drop this shift?" box is open
 
   if (error) return <Shell role="sa"><ErrorBox>{error}</ErrorBox></Shell>;
   if (!data) return <Shell role="sa"><p className="text-sm text-muted">Loading…</p></Shell>;
@@ -63,6 +64,20 @@ export default function MyShiftsPage() {
       const msg = (e as Error).message;
       toast(msg === "Already covered" ? "Someone else got it first" : msg);
       reload(); // the spot may be gone, or the week unposted: show what's true now
+    } finally {
+      setSel(null);
+      setBusy(false);
+    }
+  };
+
+  const drop = async (s: Stretch) => {
+    setBusy(true);
+    try {
+      setData(await api<Shifts>(`/api/shifts/${w.week}/drop`, { body: { first: s.first, last: s.last } }));
+      toast("Dropped. Ceasar has been told.");
+    } catch (e) {
+      toast((e as Error).message);
+      reload();
     } finally {
       setSel(null);
       setBusy(false);
@@ -147,11 +162,17 @@ export default function MyShiftsPage() {
           <Card className="mt-3.5 flex flex-wrap items-center gap-3 px-4 py-3.5">
             <span className="font-semibold">{sel![0] === "o" ? "Open spot" : "Your shift"} · {label(w.week, chosen)}</span>
             {sel![0] === "o" && <Button variant="primary" busy={busy} onClick={() => pickup(chosen)}>Pick up shift</Button>}
-            {/* Task 4 adds Can't make it here, for your shifts that haven't started */}
+            {sel![0] === "m" && (chosen as Week["shifts"][number]).can_drop && <Button variant="ghost" busy={busy} onClick={() => setAsking(true)}>Can&apos;t make it</Button>}
             <Button onClick={() => setSel(null)} disabled={busy}>Close</Button>
             {sel![0] === "o" ? <p className="w-full text-[13px] text-muted">First to pick it up gets it.</p>
-              : started(w.week, chosen.first, now) && <p className="w-full text-[13px] text-muted">This shift has already started.</p>}
+              : started(w.week, chosen.first, now) ? <p className="w-full text-[13px] text-muted">This shift has already started.</p>
+              : !(chosen as Week["shifts"][number]).can_drop && <p className="w-full text-[13px] text-muted">Too late to drop: shifts can be dropped up to {data.notice_hours} h before they start. Talk to Ceasar.</p>}
           </Card>
+        )}
+        {asking && chosen && (
+          <Confirm title="Can't make it?" ok="Drop shift" onOk={() => drop(chosen)} onClose={() => setAsking(false)}>
+            Drop {label(w.week, chosen)}? Ceasar will be told.
+          </Confirm>
         )}
       </div>
     </Shell>

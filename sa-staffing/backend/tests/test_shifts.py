@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select
 
 from app.free import CENTRAL
+from app import models
 from app.models import FreeHours, Schedule, Shift, now as utc_now
 from app.shifts import runs, slot_start, stretches
 from tests.conftest import make_user, needs_db
@@ -124,14 +125,14 @@ def test_unpublished_hidden(db, week):
 
 
 @needs_db
-def test_open_shows_free_students_only(db, week):
+def test_open_shows_everyone_not_on_it(db, week):
     _, bo = sa(db, "bo")
     _, cy = sa(db, "cy", free="0" * 90)
     dee, dee_c = sa(db, "dee")
     db.execute(Shift.__table__.delete().where(Shift.week == THIS, Shift.slot == 2, Shift.user_id == week[1]))
     put_on(db, THIS, dee, [2])  # slot 2 stays short, but Dee is already on it
     assert bo.get("/api/shifts").json()["weeks"][0]["open"] == [{"first": 2, "last": 7}]
-    assert cy.get("/api/shifts").json()["weeks"][0]["open"] == []
+    assert cy.get("/api/shifts").json()["weeks"][0]["open"] == [{"first": 2, "last": 7}]  # not free then, can still pick up
     assert dee_c.get("/api/shifts").json()["weeks"][0]["open"] == [{"first": 3, "last": 7}]
 
 
@@ -239,3 +240,112 @@ def test_partial_pickup_too_short(db, week):
     _, c = sa(db, "maria")  # open 2-7; taking 3-4 alone would be a 1-hour shift, under the 2-hour minimum
     r = c.post(f"/api/shifts/{THIS}/pickup", json={"first": 3, "last": 4})
     assert r.status_code == 409 and r.json()["detail"] == "Too short to pick up"
+
+
+# ── can't make it ─────────────────────────────────────────────────────────────
+@pytest.fixture()
+def sent(monkeypatch) -> list[tuple[str, str]]:
+    """Every text the app sends, as (phone, body)."""
+    out: list[tuple[str, str]] = []
+    monkeypatch.setattr("app.texts.send_text", lambda phone, body: out.append((phone, body)))
+    return out
+
+
+@pytest.fixture()
+def ceasar(db):
+    return make_user(db, "ceasar@ttu.edu", "manager", password="longenough1", name="Ceasar Diaz", phone="8065550100")
+
+
+def gaps(db, auto_fill=False, notice_hours=0) -> None:
+    from app.models import Settings
+
+    db.add(Settings(id=1, auto_fill=auto_fill, notice_hours=notice_hours, allow_pickups=True))
+    db.commit()
+
+
+@needs_db
+def test_drop(db, week, sent, ceasar):
+    from app.models import Alert
+
+    ana, c = sa(db, "ana")
+    db.get(models.User, ana).name = "Ana Ruiz"
+    put_on(db, THIS, ana, GAP)  # Mon 9:00-12:00, now full
+    r = c.post(f"/api/shifts/{THIS}/drop", json={"first": 2, "last": 7})
+    assert r.status_code == 200
+    assert r.json()["weeks"][0]["shifts"] == [] and r.json()["weeks"][0]["open"] == []  # never offered her own gap
+    assert not db.scalars(select(Shift).where(Shift.user_id == ana)).all()
+    a = db.scalars(select(Alert)).one()
+    assert (a.week, a.user_id, a.first_slot, a.last_slot, a.dismissed_at) == (THIS, ana, 2, 7, None)
+    assert sent == [("8065550100", "Ana Ruiz can't make Mon Dec 14, 9:00–12:00. Open the schedule: http://localhost:3020/schedule")]
+    _, bo = sa(db, "bo")
+    assert bo.get("/api/shifts").json()["weeks"][0]["open"] == [{"first": 2, "last": 7}]
+
+
+@needs_db
+def test_drop_must_be_whole_shift(db, week, sent):
+    ana, c = sa(db, "ana")
+    put_on(db, THIS, ana, GAP)
+    for first, last in [(2, 6), (20, 25)]:  # one slot short of her shift; not hers at all
+        r = c.post(f"/api/shifts/{THIS}/drop", json={"first": first, "last": last})
+        assert r.status_code == 404 and r.json()["detail"] == "Not your shift"
+
+
+@needs_db
+def test_drop_refused_after_start(db, week, sent, monkeypatch):
+    ana, c = sa(db, "ana")
+    put_on(db, THIS, ana, GAP)
+    monkeypatch.setattr("app.shifts.now", lambda: datetime(2026, 12, 14, 9, 30, tzinfo=CENTRAL))
+    r = c.post(f"/api/shifts/{THIS}/drop", json={"first": 2, "last": 7})
+    assert r.status_code == 409 and r.json()["detail"] == "Too late to drop this shift"
+    assert c.get("/api/shifts").json()["weeks"][0]["shifts"][0]["can_drop"] is False
+
+
+@needs_db
+def test_drop_respects_notice(db, week, sent):
+    gaps(db, notice_hours=24)
+    ana, c = sa(db, "ana")
+    put_on(db, THIS, ana, list(GAP) + list(range(20, 26)))  # Mon 9:00 (in 2 h) and Tue 9:00 (in 26 h)
+    assert [s["can_drop"] for s in c.get("/api/shifts").json()["weeks"][0]["shifts"]] == [False, True]
+    assert c.post(f"/api/shifts/{THIS}/drop", json={"first": 2, "last": 7}).status_code == 409
+    assert c.post(f"/api/shifts/{THIS}/drop", json={"first": 20, "last": 25}).status_code == 200
+
+
+@needs_db
+def test_drop_unpublished_404(db, week, sent):
+    ana, c = sa(db, "ana")
+    put_on(db, NEXT, ana, GAP)
+    r = c.post(f"/api/shifts/{NEXT}/drop", json={"first": 2, "last": 7})
+    assert r.status_code == 404 and r.json()["detail"] == "Not posted yet"
+
+
+@needs_db
+def test_drop_manual_no_helper_texts(db, week, sent, ceasar):
+    ana, c = sa(db, "ana")
+    put_on(db, THIS, ana, GAP)
+    bo, _ = sa(db, "bo")
+    db.get(models.User, bo).phone = "8065550111"
+    db.commit()
+    c.post(f"/api/shifts/{THIS}/drop", json={"first": 2, "last": 7})
+    assert [p for p, _ in sent] == ["8065550100"]  # only Ceasar
+
+
+@needs_db
+def test_drop_auto_texts_helpers(db, week, sent, ceasar):
+    gaps(db, auto_fill=True)
+    ana, c = sa(db, "ana")
+    db.get(models.User, ana).phone = "8065550110"
+    put_on(db, THIS, ana, GAP)
+    bo, _ = sa(db, "bo")
+    cy, _ = sa(db, "cy", "1" * 6 + "0" * 84)  # free Mon 8:00-11:00 only: her part of the gap is 9:00-11:00
+    ed, _ = sa(db, "ed", "0" * 90)  # signed up but not free then: can pick it up, gets no text
+    db.get(models.User, ed).phone = "8065550114"
+    dee = make_user(db, "dee@ttu.edu", "sa", name="dee", phone="8065550113")  # invited, not signed up
+    db.add(models.FreeHours(user_id=dee.id, week="normal", slots=ALL))
+    db.get(models.User, bo).phone = "8065550111"
+    db.get(models.User, cy).phone = "8065550112"
+    db.commit()
+    c.post(f"/api/shifts/{THIS}/drop", json={"first": 2, "last": 7})
+    to = dict(sent)
+    assert set(to) == {"8065550100", "8065550111", "8065550112"}  # Ceasar, Bo, Cy; not Ana (dropped it), Ed (not free), Dee (invited)
+    assert to["8065550111"] == "Ceasar needs help Mon Dec 14, 9:00–12:00. First to pick it up gets it: http://localhost:3020/my-shifts"
+    assert to["8065550112"] == "Ceasar needs help Mon Dec 14, 9:00–11:00. First to pick it up gets it: http://localhost:3020/my-shifts"

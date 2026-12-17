@@ -4,16 +4,16 @@ from __future__ import annotations
 from datetime import date, datetime, time, timedelta
 from typing import Callable, Iterable
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from . import free, models, schedule, settings
+from . import free, models, schedule, settings, texts
 from .db import get_db
 from .draft import PER_DAY
 from .free import CENTRAL, require_sa
-from .models import Schedule, Shift, User
+from .models import Alert, Schedule, Shift, User
 
 router = APIRouter(prefix="/api/shifts", dependencies=[Depends(require_sa)])
 
@@ -80,16 +80,20 @@ def week_slots(db: Session, week: str) -> list[list[int]]:
     return slots
 
 
-def my_stretches(db: Session, week: str, user_id: int, slots: list[list[int]] | None = None) -> list[tuple[int, int]]:
-    """The open stretches this student can pick up in the week. None when Ceasar has turned pick-ups off."""
+def my_stretches(db: Session, week: str, user_id: int, slots: list[list[int]] | None = None,
+                 free_time: str = "1" * free.SLOTS) -> list[tuple[int, int]]:
+    """The open stretches this student can pick up in the week. None when Ceasar has turned pick-ups off.
+    Anyone can pick up, free or not; pass free_time to keep only what they said they're free for (who gets texted)."""
     if not settings.current_settings(db).allow_pickups:
         return []
     slots = slots or week_slots(db, week)
     rules = schedule.current_rules(db)
     short = {i for i, people in enumerate(slots) if len(people) < rules.need}
+    for a in db.scalars(select(Alert).where(Alert.week == week, Alert.user_id == user_id)):
+        short -= set(range(a.first_slot, a.last_slot + 1))  # never offer a student the shift they just dropped
     mine = {i for i, people in enumerate(slots) if user_id in people}
     t = now()
-    return stretches(short, schedule.free_for_week(db, week)[user_id], mine, rules.cap_slots, rules.max_slots,
+    return stretches(short, free_time, mine, rules.cap_slots, rules.max_slots,
                      lambda s: slot_start(week, s) <= t, rules.min_slots)
 
 
@@ -107,22 +111,60 @@ def lock_week(db: Session, week: str) -> Schedule:
     return s
 
 
+def can_drop(week: str, first: int, notice_hours: int) -> bool:
+    """A shift can be dropped until notice_hours before it starts."""
+    return slot_start(week, first) - timedelta(hours=notice_hours) > now()
+
+
+def manager(db: Session) -> User | None:
+    """Ceasar."""
+    return db.scalars(select(User).where(User.role == "manager")).first()
+
+
+def textable(u: User | None) -> bool:
+    """Only people who signed up (agreed to texts) and gave a phone get texts."""
+    return bool(u and u.phone and u.password_hash)
+
+
+def helpers(db: Session, week: str, first: int, last: int, exclude: int) -> list[tuple[User, tuple[int, int]]]:
+    """Signed-up students (not `exclude`) free for part of first..last, each with the stretch they could take."""
+    slots = week_slots(db, week)
+    free_time = schedule.free_for_week(db, week)
+    out = []
+    for u in db.scalars(select(User).where(User.role == "sa", User.id != exclude)):
+        if textable(u):
+            hit = next(((a, b) for a, b in my_stretches(db, week, u.id, slots, free_time[u.id]) if a <= last and b >= first), None)
+            if hit:
+                out.append((u, hit))
+    return out
+
+
+def text_helpers(tasks: BackgroundTasks, db: Session, week: str, first: int, last: int, exclude: int) -> int:
+    """Text everyone who could fill first..last (text 2). Returns how many were texted."""
+    m = manager(db)
+    boss = m.name.split()[0] if m else "Ceasar"
+    found = helpers(db, week, first, last, exclude)
+    for u, (a, b) in found:
+        tasks.add_task(texts.send_text, u.phone,
+                       f"{boss} needs help {texts.span(week, a, b)}. First to pick it up gets it: {texts.link('/my-shifts')}")
+    return len(found)
+
+
 def view(db: Session, user: User) -> dict:
     """This week and next as the student sees them: a draft week shows nothing."""
     monday = free.this_monday()
+    notice = settings.current_settings(db).notice_hours
     weeks = []
     for week in (monday.isoformat(), (monday + timedelta(weeks=1)).isoformat()):
         s = db.get(Schedule, week)
         w = {"week": week, "published": bool(s and s.published_at), "shifts": [], "open": []}
         if w["published"]:
             slots = week_slots(db, week)
-            t = now()
-            # Task 4 adds the notice window to can_drop
-            w["shifts"] = [{"first": a, "last": b, "can_drop": slot_start(week, a) > t}
+            w["shifts"] = [{"first": a, "last": b, "can_drop": can_drop(week, a, notice)}
                            for a, b in runs(i for i, people in enumerate(slots) if user.id in people)]
             w["open"] = [{"first": a, "last": b} for a, b in my_stretches(db, week, user.id, slots)]
         weeks.append(w)
-    return {"weeks": weeks, "notice_hours": settings.current_settings(db).notice_hours}
+    return {"weeks": weeks, "notice_hours": notice}
 
 
 class PickupIn(BaseModel):
@@ -153,3 +195,24 @@ def pickup(week: str, b: PickupIn, user: User = Depends(require_sa), db: Session
     db.commit()
     return view(db, user)
 
+
+@router.post("/{week}/drop")
+def drop(week: str, b: PickupIn, tasks: BackgroundTasks, user: User = Depends(require_sa), db: Session = Depends(get_db)):
+    """Can't make it: give back one whole shift, tell Ceasar, and (if he chose Automatic) text who could fill it."""
+    check_range(b.first, b.last)
+    lock_week(db, week)
+    mine = db.scalars(select(Shift.slot).where(Shift.week == week, Shift.user_id == user.id)).all()
+    if (b.first, b.last) not in runs(mine):
+        raise HTTPException(404, "Not your shift")
+    if not can_drop(week, b.first, settings.current_settings(db).notice_hours):
+        raise HTTPException(409, "Too late to drop this shift")
+    db.query(Shift).filter(Shift.week == week, Shift.user_id == user.id, Shift.slot.between(b.first, b.last)).delete()
+    db.add(Alert(week=week, user_id=user.id, first_slot=b.first, last_slot=b.last))
+    db.commit()
+    m = manager(db)
+    if textable(m):  # texts go out after the response, so a slow Twilio never holds up the student
+        tasks.add_task(texts.send_text, m.phone,
+                       f"{user.name} can't make {texts.span(week, b.first, b.last)}. Open the schedule: {texts.link('/schedule')}")
+    if settings.current_settings(db).auto_fill:
+        text_helpers(tasks, db, week, b.first, b.last, user.id)
+    return view(db, user)
