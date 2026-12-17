@@ -59,7 +59,7 @@ function Password() {
   );
 }
 
-type Gap = { auto_fill: boolean; notice_hours: number };
+type Gap = { auto_fill: boolean; notice_hours: number; allow_pickups: boolean };
 const MODES = [
   { auto: false, label: "Manual", hint: "You decide when to text free students" },
   { auto: true, label: "Automatic", hint: "Texts free students as soon as someone can't make it" },
@@ -105,6 +105,11 @@ function Gaps() {
           <Field label="Can't-make-it notice (hours)" type="number" min={0} max={72} required value={v.notice_hours}
             onChange={(e) => setEdit({ ...v, notice_hours: Number(e.target.value) })}
             hint="Students can drop a shift up to this many hours before it starts. 0 = any time before it starts." />
+          <label className="flex cursor-pointer items-start gap-2.5">
+            <input type="checkbox" className="mt-1 accent-brand" checked={v.allow_pickups} onChange={(e) => setEdit({ ...v, allow_pickups: e.target.checked })} />
+            <span><span className="block text-sm font-semibold">Let students pick up slots that don&apos;t have enough people</span>
+              <span className="block text-xs text-muted">&quot;Enough&quot; is the number per slot in Draft rules. Off: only you fill gaps.</span></span>
+          </label>
           {error && <ErrorBox>{error}</ErrorBox>}
           <div><Button variant="primary" type="submit" busy={busy}>Save</Button></div>
         </form>

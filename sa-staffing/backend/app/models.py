@@ -82,9 +82,10 @@ class DraftRules(Base):
 
 
 class Settings(Base):
-    """Ceasar's gap settings. At most one row (id 1); none = Manual and no notice."""
+    """Ceasar's gap settings. At most one row (id 1); none = Manual, no notice, pick-ups on."""
 
     __tablename__ = "settings"
     id: Mapped[int] = mapped_column(primary_key=True)
     auto_fill: Mapped[bool]  # True = text free students as soon as someone can't make it
     notice_hours: Mapped[int]  # students can't drop a shift inside this many hours of its start; 0 = until it starts
+    allow_pickups: Mapped[bool]  # True = students may pick up slots that are short of people (the draft rule)

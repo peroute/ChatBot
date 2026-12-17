@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 
 from .config import WEB_ORIGIN
 from .db import Base, engine, get_db
-from . import free, schedule, settings, students
+from . import free, schedule, settings, shifts, students
 from .models import LoginSession, User, now
 from .users import (COOKIE, DUMMY_HASH, MIN_PASSWORD, current_user, hash_password, norm_email, start_session, token_hash,
                     verify_password)
@@ -149,3 +149,4 @@ app.include_router(students.router)
 app.include_router(free.router)
 app.include_router(schedule.router)
 app.include_router(settings.router)
+app.include_router(shifts.router)

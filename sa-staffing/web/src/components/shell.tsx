@@ -9,7 +9,7 @@ import { Brand, ErrorBox, Toaster } from "./ui";
 
 const TABS: Record<Me["role"], { href: string; label: string }[]> = {
   manager: [{ href: "/students", label: "Students" }, { href: "/schedule", label: "Schedule" }],
-  sa: [{ href: "/my-schedule", label: "My schedule" }],
+  sa: [{ href: "/my-shifts", label: "My shifts" }, { href: "/my-schedule", label: "When I'm free" }],
 };
 
 /** Signed-in pages: black top bar with a scarlet edge, tabs for the person's role, sign out.
@@ -32,19 +32,19 @@ export function Shell({ role, children }: { role?: Me["role"]; children: ReactNo
 
   return (
     <Toaster>
-      <header className="flex h-[52px] items-center gap-6 border-b-[3px] border-brand bg-black px-5 text-white">
+      <header className="flex h-[52px] items-center gap-3 border-b-[3px] border-brand bg-black px-3 sm:gap-6 sm:px-5 text-white">
         <Brand dark />
-        <nav className="flex h-full gap-5">
+        <nav className="flex h-full gap-3 sm:gap-5">
           {me && TABS[me.role].map((t) => (
             <Link key={t.href} href={t.href}
-              className={cn("-mb-[3px] flex items-center border-b-2 text-sm font-semibold",
+              className={cn("-mb-[3px] flex items-center whitespace-nowrap border-b-2 text-sm font-semibold",
                 path === t.href ? "border-brand text-white" : "border-transparent text-neutral-400 hover:text-white")}>
               {t.label}
             </Link>
           ))}
         </nav>
         {me && (
-          <div className="ml-auto flex items-center gap-3 text-sm text-neutral-300">
+          <div className="ml-auto flex items-center gap-1 text-sm sm:gap-3 text-neutral-300">
             <span className="hidden sm:inline">{me.name}</span>
             <Link href="/settings" aria-label="Settings" className={cn("flex items-center gap-1.5 rounded-md px-2 py-1 hover:bg-white/10 hover:text-white", path === "/settings" ? "text-white" : "text-neutral-400")}>
               <Settings className="size-4" /><span className="hidden sm:inline">Settings</span>

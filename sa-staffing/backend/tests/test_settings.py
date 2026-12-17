@@ -17,18 +17,18 @@ def sa_client(db) -> TestClient:
 
 
 def test_settings_defaults(manager_client):
-    assert manager_client.get("/api/settings").json() == {"auto_fill": False, "notice_hours": 0}
+    assert manager_client.get("/api/settings").json() == {"auto_fill": False, "notice_hours": 0, "allow_pickups": True}
 
 
 def test_settings_save(manager_client):
-    body = {"auto_fill": True, "notice_hours": 24}
+    body = {"auto_fill": True, "notice_hours": 24, "allow_pickups": False}
     assert manager_client.put("/api/settings", json=body).json() == body
     assert manager_client.get("/api/settings").json() == body
 
 
 def test_settings_bad_notice(manager_client):
     for n in (-1, 73):
-        r = manager_client.put("/api/settings", json={"auto_fill": False, "notice_hours": n})
+        r = manager_client.put("/api/settings", json={"auto_fill": False, "notice_hours": n, "allow_pickups": True})
         assert r.status_code == 422
         assert r.json()["detail"] == "Notice must be 0 to 72 hours"
 
@@ -37,7 +37,7 @@ def test_settings_sa_forbidden(client, db):
     make_user(db, "ana@ttu.edu", "sa", password="longenough1", name="Ana")
     client.post("/api/login", json={"email": "ana@ttu.edu", "password": "longenough1"})
     assert client.get("/api/settings").status_code == 403
-    assert client.put("/api/settings", json={"auto_fill": True, "notice_hours": 1}).status_code == 403
+    assert client.put("/api/settings", json={"auto_fill": True, "notice_hours": 1, "allow_pickups": True}).status_code == 403
 
 
 def test_change_password(client, db):

@@ -2,7 +2,7 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState, type FormEvent } from "react";
-import { api } from "@/lib/api";
+import { api, homeFor } from "@/lib/api";
 import { AuthCard, Button, ErrorBox, Field } from "@/components/ui";
 
 const EMPTY = { name: "", email: "", phone: "", password: "" };
@@ -21,7 +21,7 @@ export default function SignupPage() {
     setErr(null);
     try {
       await api("/api/signup", { body: f }); // signs them in too
-      router.replace("/my-schedule");
+      router.replace(homeFor("sa"));
     } catch (e) {
       setErr((e as Error).message); // e.g. "Ceasar hasn't added this email yet. Ask him to add you."
       setBusy(false);

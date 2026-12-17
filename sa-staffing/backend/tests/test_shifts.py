@@ -1,0 +1,241 @@
+"""A student's shifts, open spots and pick-up."""
+import threading
+import time
+from datetime import date, datetime
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import select
+
+from app.free import CENTRAL
+from app.models import FreeHours, Schedule, Shift, now as utc_now
+from app.shifts import runs, slot_start, stretches
+from tests.conftest import make_user, needs_db
+
+ALL = "1" * 90
+never = lambda s: False  # noqa: E731 - nothing has started
+
+
+def test_runs():
+    assert runs([0, 1, 2, 5, 17, 18]) == [(0, 2), (5, 5), (17, 17), (18, 18)]
+
+
+def test_slot_start():
+    assert slot_start("2026-12-21", 2) == datetime(2026, 12, 21, 9, 0, tzinfo=CENTRAL)
+    assert slot_start("2026-12-21", 18 + 17) == datetime(2026, 12, 22, 16, 30, tzinfo=CENTRAL)
+
+
+def test_stretches_basic():
+    assert stretches({2, 3, 4, 20}, ALL, set(), 40, 12, never) == [(2, 4), (20, 20)]
+
+
+def test_stretches_not_free_or_mine():
+    free = "1" * 3 + "0" + "1" * 86  # not free for slot 3
+    assert stretches({1, 2, 3, 4, 5}, free, {5}, 40, 12, never) == [(1, 2), (4, 4)]
+
+
+def test_stretches_started_skipped():
+    assert stretches({0, 1, 2, 3}, ALL, set(), 40, 12, lambda s: s < 2) == [(2, 3)]
+
+
+def test_stretches_cap_trims():
+    mine = set(range(18, 18 + 12)) | set(range(36, 36 + 12)) | set(range(54, 54 + 12)) | {72, 73}  # 38 slots
+    assert stretches(set(range(4, 10)), ALL, mine, 40, 12, never) == [(4, 5)]
+
+
+def test_stretches_max_joins():
+    own = set(range(6))
+    assert stretches(set(range(6, 12)), ALL, own, 40, 12, never) == [(6, 11)]
+    assert stretches(set(range(6, 14)), ALL, own, 40, 12, never) == [(6, 11)]
+
+
+def test_stretches_max_both_sides():
+    own = set(range(4)) | set(range(10, 14))
+    assert stretches(set(range(4, 10)), ALL, own, 40, 12, never) == [(4, 8)]
+
+
+
+def test_stretches_min_drops_lone_slot():
+    assert stretches({20}, ALL, set(), 40, 12, never, min_slots=4) == []
+
+
+def test_stretches_min_counts_own_shift():
+    own = set(range(4, 8))  # 10:00-12:00
+    assert stretches({8}, ALL, own, 40, 12, never, min_slots=4) == [(8, 8)]  # 12:00-12:30 makes it 2.5 h
+
+
+def test_stretches_min_one_keeps_all():
+    assert stretches({20, 40, 41}, ALL, set(), 40, 12, never, min_slots=1) == [(20, 20), (40, 41)]
+
+
+def test_stretches_cap_trim_below_min_dropped():
+    assert stretches(set(range(20, 26)), ALL, set(range(37)), 40, 12, never, min_slots=4) == []  # room 3 < 4
+
+
+# ── with the database ─────────────────────────────────────────────────────────
+THIS, NEXT = "2026-12-14", "2026-12-21"
+GAP = range(2, 8)  # Mon 9:00-12:00 this week: 6 people instead of 7
+
+
+@pytest.fixture()
+def week(db, monkeypatch):
+    """Monday Dec 14, 7:00 AM. This week published with 7 people on every slot but one short at GAP; next week a draft."""
+    monkeypatch.setattr("app.free.this_monday", lambda: date(2026, 12, 14))
+    monkeypatch.setattr("app.shifts.now", lambda: datetime(2026, 12, 14, 7, 0, tzinfo=CENTRAL))
+    db.add_all([Schedule(week=THIS, published_at=utc_now()), Schedule(week=NEXT)])
+    fillers = [make_user(db, f"f{i}@ttu.edu", "sa", name=f"F{i}").id for i in range(7)]  # never free, so never offered spots
+    db.add_all(Shift(week=THIS, slot=s, user_id=u) for s in range(90) for u in fillers if not (u == fillers[0] and s in GAP))
+    db.commit()
+    return fillers
+
+
+def sa(db, name: str, free: str = ALL) -> tuple[int, TestClient]:
+    """A signed-up student with that normal week, and a browser signed in as them."""
+    from app import main
+
+    u = make_user(db, f"{name}@ttu.edu", "sa", password="longenough1", name=name)
+    db.add(FreeHours(user_id=u.id, week="normal", slots=free))
+    db.commit()
+    c = TestClient(main.app)
+    assert c.post("/api/login", json={"email": f"{name}@ttu.edu", "password": "longenough1"}).status_code == 200
+    return u.id, c
+
+
+def put_on(db, week: str, uid: int, slots) -> None:
+    db.add_all(Shift(week=week, slot=s, user_id=uid) for s in slots)
+    db.commit()
+
+
+@needs_db
+def test_my_shifts(db, week):
+    ana, c = sa(db, "ana")
+    put_on(db, THIS, ana, range(20, 26))
+    r = c.get("/api/shifts").json()
+    assert r["notice_hours"] == 0
+    assert [w["week"] for w in r["weeks"]] == [THIS, NEXT]
+    assert r["weeks"][0]["published"] and r["weeks"][0]["shifts"] == [{"first": 20, "last": 25, "can_drop": True}]
+
+
+@needs_db
+def test_unpublished_hidden(db, week):
+    ana, c = sa(db, "ana")
+    put_on(db, NEXT, ana, range(0, 6))
+    assert c.get("/api/shifts").json()["weeks"][1] == {"week": NEXT, "published": False, "shifts": [], "open": []}
+
+
+@needs_db
+def test_open_shows_free_students_only(db, week):
+    _, bo = sa(db, "bo")
+    _, cy = sa(db, "cy", free="0" * 90)
+    dee, dee_c = sa(db, "dee")
+    db.execute(Shift.__table__.delete().where(Shift.week == THIS, Shift.slot == 2, Shift.user_id == week[1]))
+    put_on(db, THIS, dee, [2])  # slot 2 stays short, but Dee is already on it
+    assert bo.get("/api/shifts").json()["weeks"][0]["open"] == [{"first": 2, "last": 7}]
+    assert cy.get("/api/shifts").json()["weeks"][0]["open"] == []
+    assert dee_c.get("/api/shifts").json()["weeks"][0]["open"] == [{"first": 3, "last": 7}]
+
+
+@needs_db
+def test_pickup(db, week):
+    ana, c = sa(db, "ana")
+    r = c.post(f"/api/shifts/{THIS}/pickup", json={"first": 2, "last": 7})
+    assert r.status_code == 200
+    w = r.json()["weeks"][0]
+    assert w["shifts"] == [{"first": 2, "last": 7, "can_drop": True}] and w["open"] == []
+    assert sorted(db.scalars(select(Shift.slot).where(Shift.user_id == ana))) == list(GAP)
+    assert c.get("/api/shifts").json()["weeks"][0]["open"] == []
+
+
+@needs_db
+def test_pickup_partial_ok(db, week):
+    _, c = sa(db, "ana")
+    r = c.post(f"/api/shifts/{THIS}/pickup", json={"first": 2, "last": 5})  # 2 h of the 3 h gap
+    assert r.status_code == 200
+    assert r.json()["weeks"][0]["open"] == [{"first": 6, "last": 7}]  # joins her new shift, so long enough
+
+
+@needs_db
+def test_pickup_covered_409(db, week):
+    _, c = sa(db, "ana")
+    for first, last in [(8, 9), (6, 9)]:  # full, and partly full
+        r = c.post(f"/api/shifts/{THIS}/pickup", json={"first": first, "last": last})
+        assert r.status_code == 409 and r.json()["detail"] == "Already covered"
+
+
+@needs_db
+def test_pickup_race_one_wins(db, week, monkeypatch):
+    from app import shifts
+
+    put_on(db, THIS, week[0], GAP[4:])  # only slots 2-5 (Mon 9:00-11:00) are short now
+    check = shifts.my_stretches
+
+    def slow_check(*a, **k):  # holds the check open, so without the lock both taps would see the spot as free
+        out = check(*a, **k)
+        time.sleep(0.3)
+        return out
+
+    monkeypatch.setattr(shifts, "my_stretches", slow_check)
+    clients = [sa(db, "ana")[1], sa(db, "bo")[1]]
+    start, codes = threading.Barrier(2), []
+
+    def tap(c: TestClient) -> None:
+        start.wait()
+        codes.append(c.post(f"/api/shifts/{THIS}/pickup", json={"first": 2, "last": 5}).status_code)
+
+    threads = [threading.Thread(target=tap, args=(c,)) for c in clients]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert sorted(codes) == [200, 409]
+    assert len(db.scalars(select(Shift).where(Shift.week == THIS, Shift.slot == 2)).all()) == 7
+
+
+@needs_db
+def test_pickup_unpublished_404(db, week):
+    _, c = sa(db, "ana")
+    for w in (NEXT, "2026-12-28"):  # a draft, and a week never opened
+        r = c.post(f"/api/shifts/{w}/pickup", json={"first": 2, "last": 2})
+        assert r.status_code == 404 and r.json()["detail"] == "Not posted yet"
+
+
+@needs_db
+def test_manager_forbidden(manager_client, week):
+    assert manager_client.get("/api/shifts").status_code == 403
+    assert manager_client.post(f"/api/shifts/{THIS}/pickup", json={"first": 2, "last": 2}).status_code == 403
+
+
+@needs_db
+def test_pickup_bad_range_422(db, week):
+    _, c = sa(db, "ana")
+    for first, last in [(7, 2), (-1, 2), (88, 90), (17, 18)]:  # reversed, out of range, crosses into Tuesday
+        r = c.post(f"/api/shifts/{THIS}/pickup", json={"first": first, "last": last})
+        assert r.status_code == 422 and r.json()["detail"] == "Pick a shift on one day"
+
+
+@needs_db
+def test_pickups_off(db, week):
+    from app.models import Settings
+
+    db.add(Settings(id=1, auto_fill=False, notice_hours=0, allow_pickups=False))
+    db.commit()
+    _, c = sa(db, "maria")
+    assert c.get("/api/shifts").json()["weeks"][0]["open"] == []
+    r = c.post(f"/api/shifts/{THIS}/pickup", json={"first": 2, "last": 7})
+    assert r.status_code == 409 and r.json()["detail"] == "Pick-ups are turned off"
+
+
+@needs_db
+def test_too_short_pickup(db, week):
+    put_on(db, THIS, week[0], GAP[1:])  # only slot 2 (Mon 9:00-9:30) is short: a lone 30-minute spot
+    _, c = sa(db, "maria")
+    assert c.get("/api/shifts").json()["weeks"][0]["open"] == []
+    r = c.post(f"/api/shifts/{THIS}/pickup", json={"first": 2, "last": 2})
+    assert r.status_code == 409 and r.json()["detail"] == "Already covered"
+
+
+@needs_db
+def test_partial_pickup_too_short(db, week):
+    _, c = sa(db, "maria")  # open 2-7; taking 3-4 alone would be a 1-hour shift, under the 2-hour minimum
+    r = c.post(f"/api/shifts/{THIS}/pickup", json={"first": 3, "last": 4})
+    assert r.status_code == 409 and r.json()["detail"] == "Too short to pick up"

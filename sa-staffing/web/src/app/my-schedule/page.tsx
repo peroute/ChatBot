@@ -22,13 +22,12 @@ function addWeeks(monday: string, n: number): string {
   return d.toISOString().slice(0, 10);
 }
 
-/** The SA's page. Shifts arrive in piece 4. */
+/** When I'm free: the student's free hours. Their shifts are on My shifts. */
 export default function MyPage() {
   return (
     <Shell role="sa">
       <div className="mx-auto max-w-md">
-        <h1 className="text-xl font-bold">My schedule</h1>
-        <p className="mb-4 text-sm text-muted">Your shifts are coming soon.</p>
+        <h1 className="mb-4 text-xl font-bold">When I&apos;m free</h1>
         <WhenImFree />
       </div>
     </Shell>
@@ -105,7 +104,6 @@ function WhenImFree() {
 
   return (
     <Card className="p-4">
-      <h2 className="font-bold">When I&apos;m free</h2>
       <p className="mb-3 text-sm text-muted">Set your normal week. Add a different week if you&apos;re sick, away or busy.</p>
 
       <div className="mb-3 flex flex-wrap items-center gap-1.5">

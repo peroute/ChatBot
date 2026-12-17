@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { clock, hours, markBox, missingHours, SAME, slotLabel, weekMarks, withNormal } from "./slots.ts";
+import { clock, hours, markBox, missingHours, SAME, slotLabel, times, centralNow, elapsed, weekMarks, withNormal } from "./slots.ts";
 
 const BUSY = "0".repeat(90);
 const on = (s) => [...s].flatMap((c, i) => (c === "1" ? [i] : []));
@@ -67,4 +67,22 @@ test("slot labels: day, 12-hour time, half hours", () => {
 
 test("clock: start of each half hour in a day, up to 5:00", () => {
   assert.deepEqual([0, 1, 8, 9, 17, 18].map(clock), ["8:00", "8:30", "12:00", "12:30", "4:30", "5:00"]);
+});
+
+test("times: a stretch's start and end without the day", () => {
+  assert.equal(times(18 + 10, 18 + 10), "1:00–1:30");
+});
+
+test("centralNow: the date and minutes since midnight in Texas", () => {
+  assert.deepEqual(centralNow(new Date("2026-12-16T19:15:00Z")), { date: "2026-12-16", minutes: 13 * 60 + 15 }); // CST
+  assert.deepEqual(centralNow(new Date("2026-12-17T03:00:00Z")), { date: "2026-12-16", minutes: 21 * 60 }); // still Wednesday there
+  assert.deepEqual(centralNow(new Date("2026-07-01T17:00:00Z")), { date: "2026-07-01", minutes: 12 * 60 }); // CDT
+});
+
+test("elapsed: half hours gone on a day, -1 before it starts, 18 once it's over", () => {
+  const wed115 = { date: "2026-12-16", minutes: 13 * 60 + 15 };
+  assert.deepEqual([0, 1, 2, 3, 4].map((d) => elapsed("2026-12-14", d, wed115)), [18, 18, 10.5, -1, -1]);
+  assert.equal(elapsed("2026-12-14", 2, { date: "2026-12-16", minutes: 3 * 60 }), -1); // before 8 AM
+  assert.equal(elapsed("2026-12-14", 2, { date: "2026-12-16", minutes: 20 * 60 }), 18); // after 5 PM
+  assert.equal(elapsed("2026-12-21", 0, wed115), -1); // next week
 });

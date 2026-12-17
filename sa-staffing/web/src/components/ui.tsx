@@ -61,7 +61,8 @@ export function ErrorBox({ children }: { children: ReactNode }) {
 export function Brand({ dark }: { dark?: boolean }) {
   return (
     <span className={cn("flex items-center gap-2 text-[15px] font-extrabold", dark ? "text-white" : "text-ink")}>
-      <span className="rounded bg-brand px-1.5 py-px text-xs font-extrabold text-white">TTU</span>SA Staffing
+      <span className="rounded bg-brand px-1.5 py-px text-xs font-extrabold text-white">TTU</span>
+      <span className={cn(dark && "hidden sm:inline")}>SA Staffing</span>{/* top bar on a phone: badge only, so the tabs fit on one line */}
     </span>
   );
 }

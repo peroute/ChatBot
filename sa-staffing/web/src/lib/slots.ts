@@ -43,3 +43,24 @@ export function clock(n: number): string {
 
 /** Slot 0 → "Mon 8:00", slot 19 → "Tue 8:30". */
 export const slotLabel = (i: number) => `${DAYS[Math.floor(i / PER_DAY)]} ${clock(i % PER_DAY)}`;
+
+/** A stretch of slots on one day, start to end: (2, 7) → "9:00–12:00". */
+export const times = (first: number, last: number) => `${clock(first % PER_DAY)}–${clock((last % PER_DAY) + 1)}`;
+
+export type Now = { date: string; minutes: number }; // a moment in Texas: "2026-12-16" and minutes since midnight
+
+/** The moment `d` in Texas, whatever the browser's time zone. */
+export function centralNow(d = new Date()): Now {
+  const p = Object.fromEntries(new Intl.DateTimeFormat("en-US", { timeZone: "America/Chicago", year: "numeric", month: "2-digit",
+    day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).formatToParts(d).map((x) => [x.type, x.value]));
+  return { date: `${p.year}-${p.month}-${p.day}`, minutes: +p.hour * 60 + +p.minute };
+}
+
+/** Half hours gone on `day` (0 = Mon) of `week` at `now`: -1 before 8:00, 18 after 5:00. Slot n of that day has started when this is >= n. */
+export function elapsed(week: string, day: number, now: Now): number {
+  const d = new Date(`${week}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + day);
+  const date = d.toISOString().slice(0, 10);
+  if (date !== now.date) return date < now.date ? PER_DAY : -1;
+  return Math.min(PER_DAY, Math.max(-1, (now.minutes - 8 * 60) / 30));
+}
