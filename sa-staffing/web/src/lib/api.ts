@@ -71,4 +71,4 @@ export function nextPage(): string {
   return /^\/[^/\\]/.test(n) && !n.startsWith("/login") ? n : "/";
 }
 
-export const homeFor = (role: Me["role"]) => (role === "manager" ? "/students" : "/my-schedule");
+export const homeFor = (role: Me["role"]) => (role === "manager" ? "/students" : "/my-shifts");

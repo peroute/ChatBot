@@ -1,16 +1,19 @@
 "use client";
-import { ChevronLeft, ChevronRight, Plus, RotateCw, SlidersHorizontal, X } from "lucide-react";
-import { useMemo, useState, type FormEvent, type ReactNode } from "react";
+import { ChevronLeft, ChevronRight, MessageSquare, Plus, RotateCw, SlidersHorizontal, X } from "lucide-react";
+import { useSearchParams } from "next/navigation";
+import { Suspense, useMemo, useState, type FormEvent, type ReactNode } from "react";
 import { Shell } from "@/components/shell";
 import { Button, Card, Confirm, ErrorBox, Field, Modal, Pill, useToast } from "@/components/ui";
 import { api, useApi } from "@/lib/api";
-import { clock, hours, PER_DAY, slotLabel } from "@/lib/slots";
+import { clock, hours, PER_DAY, slotLabel, times } from "@/lib/slots";
 import { cn, initials } from "@/lib/utils";
 
 type Rules = { need: number; min_slots: number; max_slots: number; gap_slots: number; cap_slots: number };
 type Student = { id: number; name: string; free: string; hours: number };
+type Alert = { id: number; name: string; first: number; last: number; created_at: string }; // a student dropped a shift
 type View = { week: string; editable: boolean; exists: boolean; published_at: string | null; slots: number[][];
-  students: Student[]; rules: Rules };
+  students: Student[]; rules: Rules; alerts: Alert[]; texts_on_publish: number };
+type Helpers = { first: number; last: number; people: { id: number; name: string; first: number; last: number }[] };
 
 const DAY = 864e5;
 const DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri"];
@@ -36,20 +39,24 @@ function weekRange(monday: string): string {
 /** "need 2 more" / "+1 extra" / "full", as on the mockup's cells. */
 const sub = (n: number, need: number) => (n < need ? `need ${need - n} more` : n > need ? `+${n - need} extra` : "full");
 const hrs = (slots: number) => String(slots / 2);
+/** "Mon 12/21, 9:00–12:00". */
+const stretch = (week: string, first: number, last: number) => `${DAYS[Math.floor(first / PER_DAY)]} ${shortDate(week, Math.floor(first / PER_DAY))}, ${times(first, last)}`;
 
 export default function SchedulePage() {
-  return <Shell role="manager"><Schedule /></Shell>;
+  return <Shell role="manager"><Suspense><Schedule /></Suspense></Shell>;
 }
 
 function Schedule() {
   const next = useMemo(() => addWeeks(thisMonday(), 1), []);
-  const [week, setWeek] = useState(next);
+  const asked = useSearchParams().get("week"); // a can't-make-it text links to the week of the drop
+  const [week, setWeek] = useState(asked && /^\d{4}-\d{2}-\d{2}$/.test(asked) && asked <= next ? asked : next);
   const { data: v, error, setData, reload } = useApi<View>(`/api/schedule/${week}`);
   const [picked, setPicked] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [rulesOpen, setRulesOpen] = useState(false);
   const [ask, setAsk] = useState<{ title: string; body: string; ok: string; run: () => void } | null>(null);
+  const [texting, setTexting] = useState<number | null>(null); // the slot whose "Text free students" box is open
   const toast = useToast();
 
   const go = (n: number) => { setWeek(addWeeks(week, n)); setPicked(null); setErr(null); };
@@ -66,6 +73,19 @@ function Schedule() {
     } finally {
       setBusy(false);
     }
+  };
+  const publish = () => setAsk({
+    title: "Publish this week?", ok: "Publish",
+    body: `Students will see it, and this texts ${v?.texts_on_publish ?? 0} students that the schedule is posted.`,
+    run: () => act(`/api/schedule/${week}/publish`, "POST", "Published"),
+  });
+  const dismiss = async (id: number) => {
+    try {
+      await api(`/api/schedule/alerts/${id}`, { method: "DELETE" });
+    } catch (e) {
+      setErr((e as Error).message);
+    }
+    reload();
   };
   const redraft = () => setAsk({
     title: "Start over?", ok: "Redraft",
@@ -97,7 +117,7 @@ function Schedule() {
         <div className="ml-auto flex flex-wrap gap-2">
           <Button onClick={() => setRulesOpen(true)}><SlidersHorizontal className="size-4" />Draft rules</Button>
           {open && <Button variant="ghost" onClick={redraft} disabled={busy}><RotateCw className="size-4" />Redraft</Button>}
-          {open && <Button variant="primary" busy={busy} onClick={() => act(`/api/schedule/${week}/publish`, "POST", "Published")}>Accept &amp; publish</Button>}
+          {open && <Button variant="primary" busy={busy} onClick={publish}>Accept &amp; publish</Button>}
           {published && shown.editable && (
             <Button busy={busy} onClick={() => act(`/api/schedule/${week}/unpublish`, "POST", "Unpublished: edit, then publish again")}>Unpublish</Button>
           )}
@@ -110,6 +130,19 @@ function Schedule() {
 
       {shown?.exists && (
         <>
+          {shown.alerts.length > 0 && (
+            <Card className="mb-3.5 divide-y divide-line">
+              {shown.alerts.map((a) => (
+                <div key={a.id} className="flex items-center gap-2 px-3.5 py-2.5 text-sm">
+                  <span className="size-2 flex-none rounded-full bg-brand" />
+                  <span className="flex-1"><b>{a.name}</b> can&apos;t make {stretch(shown.week, a.first, a.last)}
+                    <span className="text-muted"> · {new Date(a.created_at).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZone: "America/Chicago" })}</span></span>
+                  <button onClick={() => dismiss(a.id)} aria-label={`Dismiss: ${a.name} can't make ${stretch(shown.week, a.first, a.last)}`}
+                    className="px-1 text-neutral-400 hover:text-brand"><X className="size-4" strokeWidth={3} /></button>
+                </div>
+              ))}
+            </Card>
+          )}
           <Stats view={shown} need={need} />
           <div className="flex flex-col gap-3.5 min-[900px]:flex-row min-[900px]:items-start">
             <Grid view={shown} need={need} selected={slot} onSelect={setPicked} />
@@ -123,12 +156,15 @@ function Schedule() {
                   body: `${notFree} marked ${slotLabel(slot)} as not free. Add them to this half hour anyway?` });
                 else run();
               }}
-              onRemove={(id) => { setPicked(slot); act(`/api/schedule/${week}/slots/${slot}/${id}`, "DELETE"); }} />
+              onRemove={(id) => { setPicked(slot); act(`/api/schedule/${week}/slots/${slot}/${id}`, "DELETE"); }}
+              onText={() => { setPicked(slot); setTexting(slot); }} />
           </div>
         </>
       )}
 
       {ask && <Confirm title={ask.title} ok={ask.ok} onOk={ask.run} onClose={() => setAsk(null)}>{ask.body}</Confirm>}
+      {texting !== null && shown && <TextDialog week={shown.week} slot={texting} onClose={() => setTexting(null)}
+        onSent={(n) => { setTexting(null); toast(`Texted ${n} ${n === 1 ? "student" : "students"}`); }} />}
       {rulesOpen && <RulesDialog onClose={() => setRulesOpen(false)} onSaved={() => { setRulesOpen(false); toast("Draft rules saved"); reload(); }} />}
     </>
   );
@@ -142,9 +178,10 @@ function Stats({ view, need }: { view: View; need: number }) {
     { label: `Hours short of ${need}`, value: hrs(short), red: true },
     { label: `Extra hours (above ${need})`, value: hrs(extra) },
     { label: "Students scheduled", value: `${scheduled} / ${view.students.length}` },
+    { label: "Can't make it", value: String(view.alerts.length), red: view.alerts.length > 0 },
   ];
   return (
-    <div className="mb-3.5 grid grid-cols-2 gap-3 min-[900px]:grid-cols-3">
+    <div className="mb-3.5 grid grid-cols-2 gap-3 min-[900px]:grid-cols-4">
       {tiles.map((t) => (
         <Card key={t.label} className="p-3.5">
           <span className="text-xs text-muted">{t.label}</span>
@@ -198,8 +235,8 @@ function Row({ n, view, need, selected, onSelect }: { n: number; view: View; nee
   );
 }
 
-function Panel({ view, slot, busy, onAdd, onRemove }: { view: View; slot: number; busy: boolean;
-  onAdd: (id: number, notFree?: string) => void; onRemove: (id: number) => void }) {
+function Panel({ view, slot, busy, onAdd, onRemove, onText }: { view: View; slot: number; busy: boolean;
+  onAdd: (id: number, notFree?: string) => void; onRemove: (id: number) => void; onText: () => void }) {
   const need = view.rules.need, capH = view.rules.cap_slots / 2;
   const day = Math.floor(slot / PER_DAY), n = slot % PER_DAY;
   const on = new Set(view.slots[slot]);
@@ -222,6 +259,9 @@ function Panel({ view, slot, busy, onAdd, onRemove }: { view: View; slot: number
       <div className="text-xs text-muted">
         {count} of {need}{count < need ? <> · <b className="text-brand">need {need - count} more</b></> : count > need ? ` · ${count - need} extra` : " · full"}
       </div>
+      {view.published_at && view.editable && count < need && (
+        <Button variant="ghost" className="mt-2.5 w-full" onClick={onText}><MessageSquare className="size-4" />Text free students</Button>
+      )}
       <Section title={`On shift (${count})`} empty="Nobody yet">
         {view.students.filter((s) => on.has(s.id)).map((s) => (
           <Person key={s.id} s={s} red action={edit && (
@@ -262,6 +302,56 @@ function Person({ s, red, dim, note, action }: { s: Student; red?: boolean; dim?
       </span>
       {action}
     </div>
+  );
+}
+
+/** Text free students: who could fill the short stretch around `slot`, all ticked; Ceasar can untick before sending. */
+function TextDialog({ week, slot, onClose, onSent }: { week: string; slot: number; onClose: () => void; onSent: (n: number) => void }) {
+  const { data, error } = useApi<Helpers>(`/api/schedule/${week}/helpers/${slot}`);
+  const [off, setOff] = useState<Set<number>>(new Set()); // unticked
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const ticked = data?.people.filter((p) => !off.has(p.id)) ?? [];
+
+  const send = async () => {
+    if (!data) return;
+    setBusy(true);
+    setErr(null);
+    try {
+      const r = await api<{ sent: number }>(`/api/schedule/${week}/text`, { body: { first: data.first, last: data.last, user_ids: ticked.map((p) => p.id) } });
+      onSent(r.sent);
+    } catch (e) {
+      setErr((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Modal title="Text free students" onClose={onClose}>
+      {(error || err) && <div className="mb-3"><ErrorBox>{err ?? error}</ErrorBox></div>}
+      {data && (
+        <>
+          <p className="mb-2 text-sm text-muted">Short: {stretch(week, data.first, data.last)}. Each gets the part they&apos;re free for; first to pick it up gets it.</p>
+          {data.people.length === 0 ? <p className="py-3 text-sm text-muted">Nobody can take any of it: they must be signed up, free then, under the weekly cap, and free long enough for the shortest shift.</p> : (
+            <div className="max-h-72 overflow-y-auto">
+              {data.people.map((p) => (
+                <label key={p.id} className="flex cursor-pointer items-center gap-2.5 rounded-lg px-1 py-1.5 hover:bg-[#fafafa]">
+                  <input type="checkbox" className="accent-brand" checked={!off.has(p.id)}
+                    onChange={() => setOff((o) => { const n = new Set(o); if (n.has(p.id)) n.delete(p.id); else n.add(p.id); return n; })} />
+                  <span className="flex-1 text-sm">{p.name}</span>
+                  <span className="text-xs text-muted">{times(p.first, p.last)}</span>
+                </label>
+              ))}
+            </div>
+          )}
+          <div className="mt-4 flex justify-end gap-2">
+            <Button onClick={onClose}>Cancel</Button>
+            <Button variant="primary" busy={busy} disabled={ticked.length === 0} onClick={send}>Send to {ticked.length}</Button>
+          </div>
+        </>
+      )}
+    </Modal>
   );
 }
 

@@ -16,6 +16,13 @@ if DB:
     os.environ["DATABASE_URL"] = DB  # before app.db is imported, so the app never touches the real database
 
 
+@pytest.fixture(autouse=True)
+def no_twilio_keys(monkeypatch):
+    """Real keys in backend/.env must never make a test send a real text."""
+    for k in ("TWILIO_ACCOUNT_SID", "TWILIO_AUTH_TOKEN", "TWILIO_FROM"):
+        monkeypatch.setattr(f"app.texts.{k}", "")
+
+
 @pytest.fixture()
 def db():
     """A fresh schema on the test database, dropped afterwards."""

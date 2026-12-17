@@ -3,13 +3,14 @@ import { Plus } from "lucide-react";
 import { useState } from "react";
 import { FreeGrid } from "@/components/free-grid";
 import { Shell } from "@/components/shell";
-import { Button, Card, ErrorBox, Field, inputCls, useToast } from "@/components/ui";
+import { Button, Card, ErrorBox, Field, inputCls, Modal, useToast } from "@/components/ui";
 import { api, useApi } from "@/lib/api";
 import { hours, missingHours, SAME, weekMarks, withNormal } from "@/lib/slots";
 import { cn, weekLabel } from "@/lib/utils";
 
 type Week = { week: string; slots: string; note: string | null }; // week: "normal" or its Monday, "2026-12-14"
-type Free = { this_week: string; normal: string; weeks: Week[] };
+type Free = { this_week: string; normal: string; weeks: Week[]; // weeks: different weeks, posted ones left out
+  posted: string[]; has_posted_shifts: boolean }; // posted weeks are frozen: edits only shape the weeks after them
 type Draft = { slots: string; note: string }; // as stored: a different week holds only its differences (lib/slots.ts)
 
 const NORMAL = "normal";
@@ -22,13 +23,12 @@ function addWeeks(monday: string, n: number): string {
   return d.toISOString().slice(0, 10);
 }
 
-/** The SA's page. Shifts arrive in piece 4. */
+/** When I'm free: the student's free hours. Their shifts are on My shifts. */
 export default function MyPage() {
   return (
     <Shell role="sa">
       <div className="mx-auto max-w-md">
-        <h1 className="text-xl font-bold">My schedule</h1>
-        <p className="mb-4 text-sm text-muted">Your shifts are coming soon.</p>
+        <h1 className="mb-4 text-xl font-bold">When I&apos;m free</h1>
         <WhenImFree />
       </div>
     </Shell>
@@ -43,6 +43,7 @@ function WhenImFree() {
   const [adding, setAdding] = useState(false);
   const [busy, setBusy] = useState<"save" | "remove" | null>(null);
   const [err, setErr] = useState<string | null>(null);
+  const [remind, setRemind] = useState(false); // the "your posted shifts stay the same" popup
 
   if (error) return <ErrorBox>{error}</ErrorBox>;
   if (!data) return <p className="text-sm text-muted">Loading…</p>;
@@ -50,7 +51,9 @@ function WhenImFree() {
   const saved: Record<string, Draft> = { [NORMAL]: { slots: data.normal, note: "" } };
   for (const w of data.weeks) saved[w.week] = { slots: w.slots, note: w.note ?? "" };
   const weeks = [...new Set([...Object.keys(saved), ...Object.keys(drafts)])].filter((w) => w !== NORMAL).sort();
-  const choices = Array.from({ length: WEEKS_AHEAD }, (_, n) => addWeeks(data.this_week, n)).filter((w) => !weeks.includes(w));
+  const choices = Array.from({ length: WEEKS_AHEAD }, (_, n) => addWeeks(data.this_week, n))
+    .filter((w) => !weeks.includes(w) && !data.posted.includes(w));
+  const from = data.posted.length ? addWeeks(data.posted[data.posted.length - 1], 1) : null; // first week edits can change
 
   const normal = (drafts[NORMAL] ?? saved[NORMAL]).slots; // as shown on the Normal tab, saved or not
   const current = drafts[tab] ?? saved[tab];
@@ -79,7 +82,8 @@ function WhenImFree() {
         setData((d) => d && (week === NORMAL ? { ...d, normal: row.slots } : { ...d, weeks: [...d.weeks.filter((w) => w.week !== week), row] }));
         dropDraft(week, sent);
       }
-      toast("Saved · Ceasar will use this when he schedules");
+      if (data.has_posted_shifts) setRemind(true);
+      else toast("Saved · Ceasar will use this when he schedules");
     } catch (e) {
       setErr((e as Error).message);
     } finally {
@@ -105,8 +109,8 @@ function WhenImFree() {
 
   return (
     <Card className="p-4">
-      <h2 className="font-bold">When I&apos;m free</h2>
-      <p className="mb-3 text-sm text-muted">Set your normal week. Add a different week if you&apos;re sick, away or busy.</p>
+      <p className="mb-3 text-sm text-muted">Set your normal week. Add a different week if you&apos;re sick, away or busy.
+        {from && <> Posted weeks are set: changes count from the {weekLabel(from).replace("Wk", "week")}.</>}</p>
 
       <div className="mb-3 flex flex-wrap items-center gap-1.5">
         {[NORMAL, ...weeks].map((w) => (
@@ -151,6 +155,18 @@ function WhenImFree() {
         {tab !== NORMAL && <Button onClick={remove} busy={busy === "remove"} disabled={!!busy}>Remove this week</Button>}
         <Button variant="primary" className="flex-1" onClick={save} busy={busy === "save"} disabled={!!busy || !unsaved(tab)}>Save</Button>
       </div>
+
+      {remind && from && (
+        <Modal title="Saved" onClose={() => setRemind(false)}>
+          <p className="text-sm text-muted">
+            Your changes count from the <b className="text-ink">{weekLabel(from).replace("Wk", "week")}</b>. Your posted shifts stay the same.
+            If you can&apos;t make one, drop it in <b className="text-ink">My shifts</b>.
+          </p>
+          <div className="mt-5 flex justify-end">
+            <Button variant="primary" autoFocus onClick={() => setRemind(false)}>I acknowledge</Button>
+          </div>
+        </Modal>
+      )}
     </Card>
   );
 }

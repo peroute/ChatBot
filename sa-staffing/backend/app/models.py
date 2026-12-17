@@ -79,3 +79,36 @@ class DraftRules(Base):
     max_slots: Mapped[int]
     gap_slots: Mapped[int]
     cap_slots: Mapped[int]
+
+
+class Settings(Base):
+    """Ceasar's gap settings. At most one row (id 1); none = Manual, no notice, pick-ups on."""
+
+    __tablename__ = "settings"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    auto_fill: Mapped[bool]  # True = text free students as soon as someone can't make it
+    notice_hours: Mapped[int]  # students can't drop a shift inside this many hours of its start; 0 = until it starts
+    allow_pickups: Mapped[bool]  # True = students may pick up slots that are short of people (the draft rule)
+
+
+class Alert(Base):
+    """A student can't make a shift they dropped. Stays on Ceasar's list until he dismisses it."""
+
+    __tablename__ = "alerts"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    week: Mapped[str] = mapped_column(String(10))
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    first_slot: Mapped[int]
+    last_slot: Mapped[int]
+    created_at: Mapped[datetime] = mapped_column(TS, default=now)
+    dismissed_at: Mapped[datetime | None] = mapped_column(TS)  # None = still on Ceasar's list
+
+
+class PostedFree(Base):
+    """A student's full free time for a week, frozen when Ceasar publishes it, so later free-hour edits only shape later weeks.
+    A full copy, never a "different week" row: those only hold differences from the normal week, which can still change."""
+
+    __tablename__ = "posted_free"
+    week: Mapped[str] = mapped_column(String(10), primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    slots: Mapped[str] = mapped_column(String(90))
