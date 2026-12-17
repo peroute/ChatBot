@@ -276,7 +276,7 @@ def test_drop(db, week, sent, ceasar):
     assert not db.scalars(select(Shift).where(Shift.user_id == ana)).all()
     a = db.scalars(select(Alert)).one()
     assert (a.week, a.user_id, a.first_slot, a.last_slot, a.dismissed_at) == (THIS, ana, 2, 7, None)
-    assert sent == [("8065550100", "Ana Ruiz can't make Mon Dec 14, 9:00–12:00. Open the schedule: http://localhost:3020/schedule")]
+    assert sent == [("8065550100", "Ana Ruiz can't make Mon Dec 14, 9:00–12:00. Open the schedule: http://localhost:3020/schedule?week=2026-12-14")]
     _, bo = sa(db, "bo")
     assert bo.get("/api/shifts").json()["weeks"][0]["open"] == [{"first": 2, "last": 7}]
 

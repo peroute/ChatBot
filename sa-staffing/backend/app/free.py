@@ -1,4 +1,6 @@
-"""When a student is free: their normal week, and single weeks that are different."""
+"""When a student is free: their normal week, and single weeks that are different.
+
+Once Ceasar posts a week, its free time is frozen (a snapshot, see schedule.publish): edits only shape later weeks."""
 from __future__ import annotations
 
 import re
@@ -11,7 +13,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from .db import get_db
-from .models import FreeHours, User, now
+from .models import FreeHours, Schedule, Shift, User, now
 from .users import current_user
 
 SLOTS = 90  # Mon-Fri, 8 AM-5 PM, in half hours
@@ -67,6 +69,20 @@ def as_json(f: FreeHours) -> dict:
     return {"week": f.week, "slots": f.slots, "note": f.note}
 
 
+def posted_weeks(db: Session) -> list[str]:
+    """Published weeks from this week on."""
+    return list(db.scalars(select(Schedule.week).where(Schedule.published_at.is_not(None),
+                                                       Schedule.week >= this_monday().isoformat()).order_by(Schedule.week)))
+
+
+def unlocked(db: Session, week: str) -> str:
+    """The week, if it isn't posted. A posted week's free time is frozen, so a change there would do nothing."""
+    week = clean_week(week)
+    if week in posted_weeks(db):
+        raise HTTPException(409, "That week is posted. To get out of a shift, use Can't make it in My shifts.")
+    return week
+
+
 def save(db: Session, user: User, week: str, slots: str, note: str | None = None) -> dict:
     """Add or replace the student's row for that week."""
     marks = "01" if week == NORMAL else "01-"  # a different week stores only what's different: "-" = same as normal
@@ -83,12 +99,16 @@ def save(db: Session, user: User, week: str, slots: str, note: str | None = None
 
 @router.get("")
 def my_free_hours(user: User = Depends(require_sa), db: Session = Depends(get_db)):
-    """The student's normal week (all busy until they set it) and their different weeks from this week on."""
+    """The student's normal week (all busy until they set it), their different weeks from this week on (not posted ones),
+    which weeks are posted, and whether they're on a shift in one (the page then reminds them edits won't change it)."""
     monday = this_monday().isoformat()
+    posted = posted_weeks(db)
     normal = db.get(FreeHours, (user.id, NORMAL))
     weeks = db.scalars(select(FreeHours).where(FreeHours.user_id == user.id, FreeHours.week != NORMAL,
-                                               FreeHours.week >= monday).order_by(FreeHours.week))
-    return {"this_week": monday, "normal": normal.slots if normal else "0" * SLOTS, "weeks": [as_json(f) for f in weeks]}
+                                               FreeHours.week >= monday, FreeHours.week.not_in(posted)).order_by(FreeHours.week))
+    on_shift = db.scalars(select(Shift.slot).where(Shift.user_id == user.id, Shift.week.in_(posted)).limit(1)).first() is not None
+    return {"this_week": monday, "normal": normal.slots if normal else "0" * SLOTS, "weeks": [as_json(f) for f in weeks],
+            "posted": posted, "has_posted_shifts": on_shift}
 
 
 @router.put("/normal")
@@ -101,13 +121,13 @@ def save_week(week: str, b: WeekIn, user: User = Depends(require_sa), db: Sessio
     note = (b.note or "").strip() or None
     if note and len(note) > 60:
         raise HTTPException(422, "Keep the note to 60 characters or less")
-    return save(db, user, clean_week(week), b.slots, note)
+    return save(db, user, unlocked(db, week), b.slots, note)
 
 
 @router.delete("/{week}")
 def remove_week(week: str, user: User = Depends(require_sa), db: Session = Depends(get_db)):
     """Back to the normal week. "normal" itself isn't a date, so it can't be removed."""
-    f = db.get(FreeHours, (user.id, clean_week(week)))
+    f = db.get(FreeHours, (user.id, unlocked(db, week)))
     if not f:
         raise HTTPException(404, "No different week for that date")
     db.delete(f)

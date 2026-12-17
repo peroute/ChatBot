@@ -213,7 +213,7 @@ def drop(week: str, b: PickupIn, tasks: BackgroundTasks, user: User = Depends(re
     m = manager(db)
     if textable(m):  # texts go out after the response, so a slow Twilio never holds up the student
         tasks.add_task(texts.send_text, m.phone,
-                       f"{user.name} can't make {texts.span(week, b.first, b.last)}. Open the schedule: {texts.link('/schedule')}")
+                       f"{user.name} can't make {texts.span(week, b.first, b.last)}. Open the schedule: {texts.link(f'/schedule?week={week}')}")
     if settings.current_settings(db).auto_fill:
         text_helpers(tasks, db, week, b.first, b.last, user.id)
     return view(db, user)

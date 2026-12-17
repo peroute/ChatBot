@@ -304,3 +304,18 @@ def test_published_before_snapshots_uses_live(sched_client, db):
     db.add(Schedule(week=NEXT, published_at=now()))  # published before snapshots existed
     db.commit()
     assert free_for_week(db, NEXT)[u] == ALL
+
+
+def test_publish_twice_refused(sched_client, db, sent):
+    from app.schedule import free_for_week
+
+    [u] = add_sas(db, 1)
+    signed_up(db, "ana", "8065550101")
+    sched_client.get(f"/api/schedule/{NEXT}")
+    sched_client.post(f"/api/schedule/{NEXT}/publish")
+    db.scalars(select(FreeHours).where(FreeHours.user_id == u)).one().slots = NONE
+    db.commit()
+    r = sched_client.post(f"/api/schedule/{NEXT}/publish")  # a stale tab, or a double click
+    assert r.status_code == 409 and r.json()["detail"] == "Already published"
+    assert len(sent) == 1  # nobody texted twice
+    assert free_for_week(db, NEXT)[u] == ALL  # snapshot not retaken

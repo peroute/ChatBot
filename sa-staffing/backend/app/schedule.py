@@ -232,6 +232,8 @@ def publish(week: str, tasks: BackgroundTasks, db: Session = Depends(get_db)):
     """Locks the week, freezes everyone's free time for it, and texts the students (the page asks first).
     The time is the latest publish, so it changes after Unpublish and publish again."""
     week, s = open_week(db, week)
+    if s.published_at:  # a stale tab or a double click: never text everyone twice or retake the frozen free time
+        raise HTTPException(409, "Already published")
     db.execute(delete(PostedFree).where(PostedFree.week == week))
     db.add_all(PostedFree(week=week, user_id=uid, slots=slots) for uid, slots in live_free(db, week).items())
     s.published_at = now()

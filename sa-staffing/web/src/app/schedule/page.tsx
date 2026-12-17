@@ -1,6 +1,7 @@
 "use client";
 import { ChevronLeft, ChevronRight, MessageSquare, Plus, RotateCw, SlidersHorizontal, X } from "lucide-react";
-import { useMemo, useState, type FormEvent, type ReactNode } from "react";
+import { useSearchParams } from "next/navigation";
+import { Suspense, useMemo, useState, type FormEvent, type ReactNode } from "react";
 import { Shell } from "@/components/shell";
 import { Button, Card, Confirm, ErrorBox, Field, Modal, Pill, useToast } from "@/components/ui";
 import { api, useApi } from "@/lib/api";
@@ -42,12 +43,13 @@ const hrs = (slots: number) => String(slots / 2);
 const stretch = (week: string, first: number, last: number) => `${DAYS[Math.floor(first / PER_DAY)]} ${shortDate(week, Math.floor(first / PER_DAY))}, ${times(first, last)}`;
 
 export default function SchedulePage() {
-  return <Shell role="manager"><Schedule /></Shell>;
+  return <Shell role="manager"><Suspense><Schedule /></Suspense></Shell>;
 }
 
 function Schedule() {
   const next = useMemo(() => addWeeks(thisMonday(), 1), []);
-  const [week, setWeek] = useState(next);
+  const asked = useSearchParams().get("week"); // a can't-make-it text links to the week of the drop
+  const [week, setWeek] = useState(asked && /^\d{4}-\d{2}-\d{2}$/.test(asked) && asked <= next ? asked : next);
   const { data: v, error, setData, reload } = useApi<View>(`/api/schedule/${week}`);
   const [picked, setPicked] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);

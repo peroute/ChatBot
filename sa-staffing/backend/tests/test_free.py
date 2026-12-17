@@ -3,7 +3,7 @@ from datetime import date
 import pytest
 from sqlalchemy import select
 
-from app.models import FreeHours
+from app.models import FreeHours, User
 from tests.conftest import make_user, needs_db
 
 pytestmark = needs_db
@@ -21,7 +21,8 @@ def sa_client(client, db, monkeypatch):
 
 
 def test_starts_all_busy(sa_client):
-    assert sa_client.get("/api/free").json() == {"this_week": "2026-12-07", "normal": ALL_BUSY, "weeks": []}
+    assert sa_client.get("/api/free").json() == {"this_week": "2026-12-07", "normal": ALL_BUSY, "weeks": [],
+                                                 "posted": [], "has_posted_shifts": False}
 
 
 def test_save_normal_twice_updates(sa_client, db):
@@ -112,7 +113,8 @@ def test_only_own_rows(sa_client, db):
     db.add_all([FreeHours(user_id=other.id, week="normal", slots=MON_MORNING),
                 FreeHours(user_id=other.id, week="2026-12-14", slots=MON_MORNING)])
     db.commit()
-    assert sa_client.get("/api/free").json() == {"this_week": "2026-12-07", "normal": ALL_BUSY, "weeks": []}
+    assert sa_client.get("/api/free").json() == {"this_week": "2026-12-07", "normal": ALL_BUSY, "weeks": [],
+                                                 "posted": [], "has_posted_shifts": False}
     assert sa_client.delete("/api/free/2026-12-14").status_code == 404  # Zoe's week, not Maria's
 
 
@@ -124,3 +126,43 @@ def test_week_starts_monday_in_texas(monkeypatch, utc, monday):
     from app import free
     monkeypatch.setattr(free, "now", lambda: datetime.fromisoformat(utc))
     assert free.this_monday() == monday
+
+
+# ── posted weeks are frozen ──────────────────────────────────────────────────
+LOCKED = "That week is posted. To get out of a shift, use Can't make it in My shifts."
+
+
+def post(db, week: str, published: bool = True) -> None:
+    from app.models import Schedule, now
+
+    db.add(Schedule(week=week, published_at=now() if published else None))
+    db.commit()
+
+
+def test_posted_week_locked(sa_client, db):
+    maria = db.scalars(select(User).where(User.email == "maria@ttu.edu")).one()
+    db.add(FreeHours(user_id=maria.id, week="2026-12-14", slots="-" * 90))  # saved before Ceasar posted
+    post(db, "2026-12-14")
+    post(db, "2026-12-21", published=False)
+    for r in (sa_client.put("/api/free/2026-12-14", json={"slots": ALL_BUSY}), sa_client.delete("/api/free/2026-12-14")):
+        assert r.status_code == 409 and r.json()["detail"] == LOCKED
+    assert sa_client.put("/api/free/2026-12-21", json={"slots": ALL_BUSY}).status_code == 200  # a draft week is fine
+    assert sa_client.put("/api/free/normal", json={"slots": MON_MORNING}).status_code == 200  # normal week always saves
+
+
+def test_free_lists_posted(sa_client, db):
+    from app.models import Shift
+
+    maria = db.scalars(select(User).where(User.email == "maria@ttu.edu")).one()
+    post(db, "2026-11-30")  # past
+    post(db, "2026-12-07")
+    post(db, "2026-12-14", published=False)
+    db.add_all([FreeHours(user_id=maria.id, week="2026-12-07", slots="-" * 90),
+                FreeHours(user_id=maria.id, week="2026-12-14", slots="-" * 90)])
+    db.commit()
+    r = sa_client.get("/api/free").json()
+    assert r["posted"] == ["2026-12-07"] and r["has_posted_shifts"] is False
+    assert [w["week"] for w in r["weeks"]] == ["2026-12-14"]  # a posted week's different week no longer counts: hidden
+    db.add(Shift(week="2026-12-07", slot=4, user_id=maria.id))
+    db.commit()
+    assert sa_client.get("/api/free").json()["has_posted_shifts"] is True
