@@ -102,3 +102,13 @@ class Alert(Base):
     last_slot: Mapped[int]
     created_at: Mapped[datetime] = mapped_column(TS, default=now)
     dismissed_at: Mapped[datetime | None] = mapped_column(TS)  # None = still on Ceasar's list
+
+
+class PostedFree(Base):
+    """A student's full free time for a week, frozen when Ceasar publishes it, so later free-hour edits only shape later weeks.
+    A full copy, never a "different week" row: those only hold differences from the normal week, which can still change."""
+
+    __tablename__ = "posted_free"
+    week: Mapped[str] = mapped_column(String(10), primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    slots: Mapped[str] = mapped_column(String(90))

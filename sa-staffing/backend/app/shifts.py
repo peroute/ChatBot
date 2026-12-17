@@ -131,7 +131,7 @@ def helpers(db: Session, week: str, first: int, last: int, exclude: int) -> list
     slots = week_slots(db, week)
     free_time = schedule.free_for_week(db, week)
     out = []
-    for u in db.scalars(select(User).where(User.role == "sa", User.id != exclude)):
+    for u in db.scalars(select(User).where(User.role == "sa", User.id != exclude).order_by(User.name, User.id)):
         if textable(u):
             hit = next(((a, b) for a, b in my_stretches(db, week, u.id, slots, free_time[u.id]) if a <= last and b >= first), None)
             if hit:
@@ -139,11 +139,12 @@ def helpers(db: Session, week: str, first: int, last: int, exclude: int) -> list
     return out
 
 
-def text_helpers(tasks: BackgroundTasks, db: Session, week: str, first: int, last: int, exclude: int) -> int:
-    """Text everyone who could fill first..last (text 2). Returns how many were texted."""
+def text_helpers(tasks: BackgroundTasks, db: Session, week: str, first: int, last: int, exclude: int,
+                 only: set[int] | None = None) -> int:
+    """Text everyone who could fill first..last (text 2), or only those of them in `only`. Returns how many were texted."""
     m = manager(db)
     boss = m.name.split()[0] if m else "Ceasar"
-    found = helpers(db, week, first, last, exclude)
+    found = [(u, part) for u, part in helpers(db, week, first, last, exclude) if only is None or u.id in only]
     for u, (a, b) in found:
         tasks.add_task(texts.send_text, u.phone,
                        f"{boss} needs help {texts.span(week, a, b)}. First to pick it up gets it: {texts.link('/my-shifts')}")

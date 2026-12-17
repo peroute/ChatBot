@@ -1,10 +1,11 @@
 """Ceasar's Schedule: drafting a week, editing it, publishing it, and the draft rules."""
-from datetime import date
+from datetime import date, datetime
 
 import pytest
 from sqlalchemy import select
 
 from app.models import DraftRules, FreeHours, Schedule, Shift, User
+from app.free import CENTRAL
 from tests.conftest import make_user, needs_db
 
 pytestmark = needs_db
@@ -185,3 +186,121 @@ def test_rule_change_keeps_schedule_until_redraft(sched_client, db):
     assert len(sched_client.get(f"/api/schedule/{NEXT}").json()["slots"][0]) == 7
     v = sched_client.post(f"/api/schedule/{NEXT}/redraft").json()
     assert len(v["slots"][0]) == 3 and v["rules"]["need"] == 3
+
+
+# ── piece 4: snapshot, texts, alerts, helpers ───────────────────────────────
+@pytest.fixture()
+def sent(monkeypatch) -> list[tuple[str, str]]:
+    """Every text the app sends, as (phone, body)."""
+    out: list[tuple[str, str]] = []
+    monkeypatch.setattr("app.texts.send_text", lambda phone, body: out.append((phone, body)))
+    return out
+
+
+def signed_up(db, name: str, phone: str | None, slots: str = ALL) -> int:
+    u = make_user(db, f"{name}@ttu.edu", "sa", password="longenough1", name=name, phone=phone)
+    db.add(FreeHours(user_id=u.id, week="normal", slots=slots))
+    db.commit()
+    return u.id
+
+
+def test_publish_snapshots_free(sched_client, db, sent):
+    from app.schedule import free_for_week
+
+    [u] = add_sas(db, 1)
+    sched_client.get(f"/api/schedule/{NEXT}")
+    sched_client.get(f"/api/schedule/{THIS}")  # stays a draft
+    sched_client.post(f"/api/schedule/{NEXT}/publish")
+    db.scalars(select(FreeHours).where(FreeHours.user_id == u)).one().slots = NONE  # changes their normal week after
+    db.commit()
+    late = signed_up(db, "late", "8065550199")  # signed up after the publish
+    assert free_for_week(db, NEXT)[u] == ALL and free_for_week(db, NEXT)[late] == NONE  # frozen
+    assert free_for_week(db, THIS)[u] == NONE and free_for_week(db, THIS)[late] == ALL  # a draft follows the change
+    sched_client.post(f"/api/schedule/{NEXT}/unpublish")
+    assert free_for_week(db, NEXT)[u] == NONE  # unpublished: open again
+    sched_client.post(f"/api/schedule/{NEXT}/publish")
+    assert free_for_week(db, NEXT)[u] == NONE  # new snapshot
+
+
+def test_publish_texts(sched_client, db, sent):
+    signed_up(db, "ana", "8065550101")
+    signed_up(db, "bo", None)  # no phone
+    make_user(db, "cy@ttu.edu", "sa", name="cy", phone="8065550103")  # invited, not signed up
+    assert sched_client.get(f"/api/schedule/{NEXT}").json()["texts_on_publish"] == 1
+    sched_client.post(f"/api/schedule/{NEXT}/publish")
+    assert sent == [("8065550101", "Your SA schedule for the week of Dec 21 is posted. Check it here: http://localhost:3020/my-shifts")]
+    sched_client.post(f"/api/schedule/{NEXT}/unpublish")
+    assert len(sent) == 1  # no unpublish text
+
+
+def test_alerts_in_view_and_dismiss(sched_client, db):
+    from datetime import datetime, timezone
+
+    from app.models import Alert
+
+    ana = signed_up(db, "ana", None)
+    at = lambda h: datetime(2026, 12, 15, h, tzinfo=timezone.utc)  # noqa: E731
+    db.add_all([Alert(week=NEXT, user_id=ana, first_slot=2, last_slot=7, created_at=at(1)),
+                Alert(week=NEXT, user_id=ana, first_slot=20, last_slot=25, created_at=at(2)),
+                Alert(week=NEXT, user_id=ana, first_slot=40, last_slot=41, created_at=at(3), dismissed_at=at(4)),
+                Alert(week=THIS, user_id=ana, first_slot=2, last_slot=7, created_at=at(5))])
+    db.commit()
+    alerts = sched_client.get(f"/api/schedule/{NEXT}").json()["alerts"]
+    assert [(a["name"], a["first"], a["last"]) for a in alerts] == [("ana", 20, 25), ("ana", 2, 7)]  # newest first
+    assert sched_client.delete(f"/api/schedule/alerts/{alerts[0]['id']}").json() == {"ok": True}
+    assert [a["first"] for a in sched_client.get(f"/api/schedule/{NEXT}").json()["alerts"]] == [2]
+    assert sched_client.delete("/api/schedule/alerts/999999").status_code == 404
+
+
+def test_stretch_at():
+    from app.schedule import stretch_at
+
+    slots = [[1, 2]] * 90
+    slots[2:8] = [[1]] * 6  # Mon 9:00-12:00 short of need 2
+    slots[17] = slots[18] = [1]  # Mon 4:30 and Tue 8:00: different days
+    assert stretch_at(slots, 2, 4) == (2, 7)
+    assert stretch_at(slots, 2, 17) == (17, 17) and stretch_at(slots, 2, 18) == (18, 18)
+    assert stretch_at(slots, 2, 10) is None
+
+
+@pytest.fixture()
+def gap(sched_client, db, monkeypatch):
+    """Next week drafted with 21 invited students, 7 on every slot, then one taken off Mon 9:00-12:00 (slots 2-7).
+    Bo is signed up and free (snapshot); Cy only free Mon 8:00-11:00; Dee signed up but not free."""
+    monkeypatch.setattr("app.shifts.now", lambda: datetime(2026, 12, 14, 7, 0, tzinfo=CENTRAL))
+    add_sas(db, 21)
+    slots = sched_client.get(f"/api/schedule/{NEXT}").json()["slots"]
+    for s in range(2, 8):
+        sched_client.delete(f"/api/schedule/{NEXT}/slots/{s}/{slots[s][0]}")
+    people = {"bo": signed_up(db, "bo", "8065550111"), "cy": signed_up(db, "cy", "8065550112", "1" * 6 + "0" * 84),
+              "dee": signed_up(db, "dee", "8065550113", NONE)}
+    return people
+
+
+def test_helpers_list(sched_client, db, gap, sent):
+    r = sched_client.get(f"/api/schedule/{NEXT}/helpers/4")
+    assert r.status_code == 409 and r.json()["detail"] == "Publish first"
+    sched_client.post(f"/api/schedule/{NEXT}/publish")
+    r = sched_client.get(f"/api/schedule/{NEXT}/helpers/4").json()
+    assert (r["first"], r["last"]) == (2, 7)
+    assert [(p["name"], p["first"], p["last"]) for p in r["people"]] == [("bo", 2, 7), ("cy", 2, 5)]
+    r = sched_client.get(f"/api/schedule/{NEXT}/helpers/30")
+    assert r.status_code == 409 and r.json()["detail"] == "That slot is full"
+
+
+def test_text_free_students(sched_client, db, gap, sent):
+    sched_client.post(f"/api/schedule/{NEXT}/publish")
+    sent.clear()
+    r = sched_client.post(f"/api/schedule/{NEXT}/text", json={"first": 2, "last": 7, "user_ids": [gap["bo"], gap["dee"]]})
+    assert r.json() == {"sent": 1}  # Cy not ticked; Dee ticked but not free
+    assert sent == [("8065550111", "Ceasar needs help Mon Dec 21, 9:00–12:00. First to pick it up gets it: http://localhost:3020/my-shifts")]
+
+
+def test_published_before_snapshots_uses_live(sched_client, db):
+    from app.models import now
+    from app.schedule import free_for_week
+
+    [u] = add_sas(db, 1)
+    db.add(Schedule(week=NEXT, published_at=now()))  # published before snapshots existed
+    db.commit()
+    assert free_for_week(db, NEXT)[u] == ALL

@@ -7,16 +7,16 @@ from collections import Counter
 from dataclasses import asdict
 from datetime import date, timedelta, timezone
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 from pydantic import BaseModel
 from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from . import free
+from . import free, texts
 from .db import get_db
 from .draft import PER_DAY, Rules, draft
-from .models import DraftRules, FreeHours, Schedule, Shift, User, now
+from .models import Alert, DraftRules, FreeHours, PostedFree, Schedule, Shift, User, now
 from .users import require_manager
 
 SLOTS = free.SLOTS
@@ -61,6 +61,18 @@ def save_rules(b: RulesIn, db: Session = Depends(get_db)):
     return b.model_dump()
 
 
+# ── alerts ─────────────────────────────────────────────────────────────────────
+@router.delete("/alerts/{alert_id}")  # before /{week} routes, like /rules
+def dismiss_alert(alert_id: int, db: Session = Depends(get_db)):
+    """Ceasar has seen it: off his list. Kept in the table."""
+    a = db.get(Alert, alert_id)
+    if not a:
+        raise HTTPException(404, "No such alert")
+    a.dismissed_at = now()
+    db.commit()
+    return {"ok": True}
+
+
 # ── weeks ──────────────────────────────────────────────────────────────────────
 def check_week(week: str) -> tuple[str, bool]:
     """The week as "2026-12-21" and whether it can be changed (this week or next). 422 for a non-Monday or further ahead."""
@@ -77,7 +89,17 @@ def check_week(week: str) -> tuple[str, bool]:
 
 
 def free_for_week(db: Session, week: str) -> dict[int, str]:
-    """Every student's free slots that week: the normal week, with that week's differences on top. No rows = never free."""
+    """Every student's free slots that week. A published week answers from its snapshot (no row = never free),
+    unless it has none at all: published before snapshots existed."""
+    s = db.get(Schedule, week)
+    snap = {p.user_id: p.slots for p in db.scalars(select(PostedFree).where(PostedFree.week == week))}
+    if s and s.published_at and snap:
+        return {uid: snap.get(uid, "0" * SLOTS) for uid in db.scalars(select(User.id).where(User.role == "sa"))}
+    return live_free(db, week)
+
+
+def live_free(db: Session, week: str) -> dict[int, str]:
+    """Every student's free slots that week from their free hours now: the normal week, with that week's differences on top."""
     normal: dict[int, str] = {}
     different: dict[int, str] = {}
     for f in db.scalars(select(FreeHours).where(FreeHours.week.in_([free.NORMAL, week]))):
@@ -87,6 +109,24 @@ def free_for_week(db: Session, week: str) -> dict[int, str]:
         n = normal.get(uid, "0" * SLOTS)
         out[uid] = free.with_normal(different[uid], n) if uid in different else n
     return out
+
+
+def stretch_at(slots: list[list[int]], need: int, slot: int) -> tuple[int, int] | None:
+    """The back-to-back short slots around `slot` on its day, or None if `slot` has enough people."""
+    if len(slots[slot]) >= need:
+        return None
+    day = slot // PER_DAY * PER_DAY
+    a = b = slot
+    while a > day and len(slots[a - 1]) < need:
+        a -= 1
+    while b < day + PER_DAY - 1 and len(slots[b + 1]) < need:
+        b += 1
+    return a, b
+
+
+def texters(db: Session) -> list[User]:
+    """Students who signed up (agreed to texts) and gave a phone."""
+    return list(db.scalars(select(User).where(User.role == "sa", User.phone.is_not(None), User.password_hash.is_not(None))))
 
 
 def add_draft(db: Session, week: str) -> None:
@@ -109,7 +149,13 @@ def week_view(db: Session, week: str, editable: bool) -> dict:
     return {"week": week, "editable": editable, "exists": s is not None,
             # always UTC: read back from Postgres it comes in the server's time zone, so the same moment would print differently
             "published_at": s.published_at.astimezone(timezone.utc).isoformat() if s and s.published_at else None,
-            "slots": slots, "students": students, "rules": asdict(current_rules(db))}
+            "slots": slots, "students": students, "rules": asdict(current_rules(db)),
+            "alerts": [{"id": a.id, "name": name, "first": a.first_slot, "last": a.last_slot,
+                        "created_at": a.created_at.astimezone(timezone.utc).isoformat()}
+                       for a, name in db.execute(select(Alert, User.name).join(User, User.id == Alert.user_id)
+                                                 .where(Alert.week == week, Alert.dismissed_at.is_(None))
+                                                 .order_by(Alert.created_at.desc(), Alert.id.desc()))],
+            "texts_on_publish": len(texters(db))}
 
 
 def open_week(db: Session, week: str, unpublished: bool = False) -> tuple[str, Schedule]:
@@ -182,11 +228,18 @@ def remove_from_slot(week: str, slot: int, user_id: int, db: Session = Depends(g
 
 
 @router.post("/{week}/publish")
-def publish(week: str, db: Session = Depends(get_db)):
-    """Locks the week. The time is the latest publish, so it changes after Unpublish and publish again."""
+def publish(week: str, tasks: BackgroundTasks, db: Session = Depends(get_db)):
+    """Locks the week, freezes everyone's free time for it, and texts the students (the page asks first).
+    The time is the latest publish, so it changes after Unpublish and publish again."""
     week, s = open_week(db, week)
+    db.execute(delete(PostedFree).where(PostedFree.week == week))
+    db.add_all(PostedFree(week=week, user_id=uid, slots=slots) for uid, slots in live_free(db, week).items())
     s.published_at = now()
     db.commit()
+    d = date.fromisoformat(week)
+    for u in texters(db):
+        tasks.add_task(texts.send_text, u.phone,
+                       f"Your SA schedule for the week of {d:%b} {d.day} is posted. Check it here: {texts.link('/my-shifts')}")
     return week_view(db, week, True)
 
 
@@ -197,3 +250,45 @@ def unpublish(week: str, db: Session = Depends(get_db)):
     s.published_at = None
     db.commit()
     return week_view(db, week, True)
+
+
+# ── filling a gap by hand ──────────────────────────────────────────────────────
+def published_week(db: Session, week: str) -> str:
+    """Texting about a gap only makes sense once students can see the week."""
+    week, _ = check_week(week)
+    s = db.get(Schedule, week)
+    if not s or not s.published_at:
+        raise HTTPException(409, "Publish first")
+    return week
+
+
+@router.get("/{week}/helpers/{slot}")
+def helpers_for(week: str, slot: int, db: Session = Depends(get_db)):
+    """Who Text free students would text for the short stretch around `slot`, each with the part they could take."""
+    from . import shifts  # here, not at the top: shifts imports this module
+
+    week = published_week(db, week)
+    if not 0 <= slot < SLOTS:
+        raise HTTPException(422, f"Slot must be 0 to {SLOTS - 1}")
+    r = stretch_at(shifts.week_slots(db, week), current_rules(db).need, slot)
+    if not r:
+        raise HTTPException(409, "That slot is full")
+    people = shifts.helpers(db, week, r[0], r[1], exclude=0)
+    return {"first": r[0], "last": r[1],
+            "people": [{"id": u.id, "name": u.name, "first": a, "last": b} for u, (a, b) in people]}
+
+
+class TextIn(BaseModel):
+    first: int
+    last: int
+    user_ids: list[int]
+
+
+@router.post("/{week}/text")
+def text_free(week: str, b: TextIn, tasks: BackgroundTasks, db: Session = Depends(get_db)):
+    """Text the students Ceasar ticked, if they can still help (someone may have picked it up meanwhile)."""
+    from . import shifts
+
+    week = published_week(db, week)
+    shifts.check_range(b.first, b.last)
+    return {"sent": shifts.text_helpers(tasks, db, week, b.first, b.last, exclude=0, only=set(b.user_ids))}

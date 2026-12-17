@@ -344,6 +344,10 @@ def test_drop_auto_texts_helpers(db, week, sent, ceasar):
     db.get(models.User, bo).phone = "8065550111"
     db.get(models.User, cy).phone = "8065550112"
     db.commit()
+    from app.schedule import live_free  # the week was published by hand above: take the snapshot publishing would
+
+    db.add_all(models.PostedFree(week=THIS, user_id=u, slots=f) for u, f in live_free(db, THIS).items())
+    db.commit()
     c.post(f"/api/shifts/{THIS}/drop", json={"first": 2, "last": 7})
     to = dict(sent)
     assert set(to) == {"8065550100", "8065550111", "8065550112"}  # Ceasar, Bo, Cy; not Ana (dropped it), Ed (not free), Dee (invited)
