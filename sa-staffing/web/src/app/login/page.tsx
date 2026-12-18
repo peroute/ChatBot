@@ -33,6 +33,7 @@ export default function LoginPage() {
           value={email} onChange={(e) => { setEmail(e.target.value); setErr(null); }} />
         <Field label="Password" type="password" autoComplete="current-password"
           value={password} onChange={(e) => { setPassword(e.target.value); setErr(null); }} />
+        <Link href="/forgot" className="block text-right text-xs font-semibold text-brand hover:underline">Forgot password?</Link>
         {err && <ErrorBox>{err}</ErrorBox>}
         <Button type="submit" variant="primary" busy={busy} disabled={!email.trim() || !password} className="h-10 w-full">Sign in</Button>
       </form>

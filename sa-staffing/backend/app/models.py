@@ -129,3 +129,17 @@ class PostedFree(Base):
     week: Mapped[str] = mapped_column(String(10), primary_key=True)
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
     slots: Mapped[str] = mapped_column(String(90))
+
+
+class ResetCode(Base):
+    """A 6-digit forgot-password code sent by text. Only its hash is stored, like session tokens.
+    Rows are kept after use: they count toward the 3-an-hour limit."""
+
+    __tablename__ = "reset_codes"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    code_hash: Mapped[str] = mapped_column(String(64))
+    expires_at: Mapped[datetime] = mapped_column(TS)
+    tries: Mapped[int] = mapped_column(default=0)  # wrong guesses; dead at RESET_TRIES
+    used_at: Mapped[datetime | None] = mapped_column(TS)  # None = still usable; also set when a newer code replaces it
+    created_at: Mapped[datetime] = mapped_column(TS, default=now)

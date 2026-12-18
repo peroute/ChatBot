@@ -2,20 +2,22 @@
 from __future__ import annotations
 
 import logging
+import secrets
 import threading
 import time
 from contextlib import asynccontextmanager
+from datetime import timedelta
 
-from fastapi import APIRouter, Cookie, Depends, FastAPI, HTTPException, Request, Response
+from fastapi import APIRouter, BackgroundTasks, Cookie, Depends, FastAPI, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.orm import Session
 
 from .config import WEB_ORIGIN
 from .db import Base, engine, get_db
-from . import free, schedule, settings, shifts, students
-from .models import LoginSession, User, now, removed
+from . import free, schedule, settings, shifts, students, texts
+from .models import LoginSession, ResetCode, User, now, removed
 from .users import (COOKIE, DUMMY_HASH, MIN_PASSWORD, current_user, hash_password, norm_email, start_session, token_hash,
                     verify_password)
 
@@ -118,6 +120,71 @@ def signup(b: SignupIn, response: Response, db: Session = Depends(get_db)):
         raise HTTPException(422, "This phone number doesn't match the one Ceasar has for you. Check it, or ask him to fix it.")
     user.name, user.phone, user.password_hash, user.signed_up_at = name, phone, hash_password(b.password), now()
     start_session(db, user, response)  # commits the account and the session together
+    return {"name": user.name, "role": user.role}
+
+
+# ── forgot password ───────────────────────────────────────────────────────────
+RESET_LIFE, RESET_TRIES, RESET_PER_HOUR = timedelta(minutes=10), 5, 3
+BAD_CODE = "That code didn't work. Ask for a new one."
+
+
+class ForgotIn(BaseModel):
+    email: str
+
+
+@app.post("/api/forgot")
+def forgot(b: ForgotIn, tasks: BackgroundTasks, db: Session = Depends(get_db)):
+    """Text a 6-digit code to the phone on the account. Always the same answer, so it never says whether an email
+    has an account; only signed-up, not removed people with a phone get a text, at most 3 an hour (each costs money)."""
+    # locked, so two requests at once can't both slip under the hourly limit
+    user = db.scalar(select(User).where(User.email == norm_email(b.email)).with_for_update())
+    if not (user and user.password_hash and user.phone) or removed(user):
+        return {"ok": True}
+    t = now()
+    recent = db.scalar(select(func.count()).select_from(ResetCode)
+                       .where(ResetCode.user_id == user.id, ResetCode.created_at > t - timedelta(hours=1)))
+    if recent >= RESET_PER_HOUR:
+        return {"ok": True}
+    db.execute(update(ResetCode).where(ResetCode.user_id == user.id, ResetCode.used_at.is_(None)).values(used_at=t))  # older codes die
+    code = f"{secrets.randbelow(10**6):06d}"
+    db.add(ResetCode(user_id=user.id, code_hash=token_hash(code), expires_at=t + RESET_LIFE, created_at=t))
+    db.commit()
+    tasks.add_task(texts.send_text, user.phone, f"Your SA Staffing code is {code}. It expires in 10 minutes.")
+    return {"ok": True}
+
+
+class ResetIn(BaseModel):
+    email: str
+    code: str
+    password: str
+
+
+@app.post("/api/reset")
+def reset(b: ResetIn, response: Response, db: Session = Depends(get_db)):
+    """Set a new password with the texted code. Signs this browser in and every other one out.
+    Wrong, used, expired or worn-out codes all get one message; a wrong guess counts against the code."""
+    if len(b.password) < MIN_PASSWORD:  # before the code, so a too-short password doesn't use it up
+        raise HTTPException(422, f"Password must be at least {MIN_PASSWORD} characters")
+    email = norm_email(b.email)
+    # locked, so guesses sent at the same moment are counted one after another
+    user = db.scalar(select(User).where(User.email == email).with_for_update())
+    if not user or removed(user):
+        raise HTTPException(400, BAD_CODE)
+    rc = db.scalar(select(ResetCode).where(ResetCode.user_id == user.id, ResetCode.used_at.is_(None),
+                                           ResetCode.expires_at > now(), ResetCode.tries < RESET_TRIES)
+                   .order_by(ResetCode.created_at.desc(), ResetCode.id.desc()).limit(1))
+    if not rc:
+        raise HTTPException(400, BAD_CODE)
+    if not secrets.compare_digest(rc.code_hash, token_hash(b.code.strip())):  # same time however close the guess is
+        rc.tries += 1
+        db.commit()
+        raise HTTPException(400, BAD_CODE)
+    rc.used_at = now()
+    user.password_hash = hash_password(b.password)
+    db.execute(delete(LoginSession).where(LoginSession.user_id == user.id))  # signed out everywhere
+    with _login_lock:
+        _login_fails.pop(f"email:{email}", None)  # wrong passwords before the reset no longer block them
+    start_session(db, user, response)  # commits the password, the used code and this browser's session together
     return {"name": user.name, "role": user.role}
 
 
