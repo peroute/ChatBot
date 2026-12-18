@@ -13,7 +13,7 @@ from . import free, models, schedule, settings, texts
 from .db import get_db
 from .draft import PER_DAY
 from .free import CENTRAL, require_sa
-from .models import Alert, Schedule, Shift, User
+from .models import Alert, Schedule, Shift, User, active_on
 
 router = APIRouter(prefix="/api/shifts", dependencies=[Depends(require_sa)])
 
@@ -81,11 +81,14 @@ def week_slots(db: Session, week: str) -> list[list[int]]:
 
 
 def my_stretches(db: Session, week: str, user_id: int, slots: list[list[int]] | None = None,
-                 free_time: str = "1" * free.SLOTS) -> list[tuple[int, int]]:
+                 free_time: str | None = None) -> list[tuple[int, int]]:
     """The open stretches this student can pick up in the week. None when Ceasar has turned pick-ups off.
-    Anyone can pick up, free or not; pass free_time to keep only what they said they're free for (who gets texted)."""
+    Anyone can pick up, free or not, until their last day; pass free_time to keep only what they said they're free for
+    (who gets texted)."""
     if not settings.current_settings(db).allow_pickups:
         return []
+    if free_time is None:
+        free_time = schedule.cut("1" * free.SLOTS, week, db.get(User, user_id).removed_on)
     slots = slots or week_slots(db, week)
     rules = schedule.current_rules(db)
     short = {i for i, people in enumerate(slots) if len(people) < rules.need}
@@ -127,11 +130,12 @@ def textable(u: User | None) -> bool:
 
 
 def helpers(db: Session, week: str, first: int, last: int, exclude: int) -> list[tuple[User, tuple[int, int]]]:
-    """Signed-up students (not `exclude`) free for part of first..last, each with the stretch they could take."""
+    """Signed-up students (not `exclude`, not removed) free for part of first..last, each with the stretch they could take."""
     slots = week_slots(db, week)
     free_time = schedule.free_for_week(db, week)
     out = []
-    for u in db.scalars(select(User).where(User.role == "sa", User.id != exclude).order_by(User.name, User.id)):
+    for u in db.scalars(select(User).where(User.role == "sa", User.id != exclude, active_on(models.today()))
+                        .order_by(User.name, User.id)):
         if textable(u):
             hit = next(((a, b) for a, b in my_stretches(db, week, u.id, slots, free_time[u.id]) if a <= last and b >= first), None)
             if hit:

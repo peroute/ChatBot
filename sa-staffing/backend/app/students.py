@@ -1,18 +1,20 @@
-"""Ceasar's student list: who's on it, and adding someone (they show as Invited until they sign up)."""
+"""Ceasar's student list: who's on it, adding someone (they show as Invited until they sign up), and removing someone
+now or after their last day (hidden, never erased: their past shifts stay in old schedules)."""
 from __future__ import annotations
 
 from collections import defaultdict
-from datetime import timedelta
+from datetime import date, timedelta
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 from pydantic import BaseModel
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from . import free
+from . import free, models, settings, shifts
 from .db import get_db
-from .models import FreeHours, Schedule, Shift, User
+from .draft import PER_DAY
+from .models import FreeHours, LoginSession, Schedule, Shift, User
 from .users import norm_email, norm_phone, require_manager
 
 router = APIRouter(prefix="/api/students", dependencies=[Depends(require_manager)])
@@ -49,7 +51,16 @@ class StudentPatch(BaseModel):
 
 def as_json(u: User) -> dict:
     return {"id": u.id, "name": u.name, "email": u.email, "phone": u.phone,
-            "status": "signed_up" if u.password_hash else "invited"}
+            "status": "signed_up" if u.password_hash else "invited",
+            "removed_on": u.removed_on.isoformat() if u.removed_on else None}
+
+
+def student(db: Session, student_id: int) -> User:
+    """The student with that id. 404 for anyone else, so the manager's own account is never touched here."""
+    u = db.get(User, student_id)
+    if not u or u.role != "sa":
+        raise HTTPException(404, "No such student")
+    return u
 
 
 @router.get("")
@@ -83,9 +94,7 @@ def add_student(b: StudentIn, db: Session = Depends(get_db)):
 @router.patch("/{student_id}")
 def edit_student(student_id: int, b: StudentPatch, db: Session = Depends(get_db)):
     """Ceasar fixes a student's name, email or phone (e.g. a typo that stops them signing up)."""
-    u = db.get(User, student_id)
-    if not u or u.role != "sa":  # never the manager's own account
-        raise HTTPException(404, "No such student")
+    u = student(db, student_id)
     sent = b.model_fields_set
     name, email, phone = clean_person(b.name if "name" in sent else u.name, b.email if "email" in sent else u.email,
                                       b.phone if "phone" in sent else u.phone)
@@ -95,4 +104,66 @@ def edit_student(student_id: int, b: StudentPatch, db: Session = Depends(get_db)
     except IntegrityError as e:  # the new email belongs to someone else
         db.rollback()
         raise HTTPException(409, "That email is already on the list") from e
+    return as_json(u)
+
+
+# ── removing and restoring ────────────────────────────────────────────────────
+class RemoveIn(BaseModel):
+    last_day: date | None = None  # None = remove now
+
+
+def gone_from(last_day: date | None) -> date:
+    """The first day the student is gone: today for Remove now, else the day after their last day."""
+    if last_day is None:
+        return models.today()
+    if last_day < models.today():
+        raise HTTPException(422, "Pick today or a later day")
+    return last_day + timedelta(days=1)
+
+
+def freed(db: Session, user_id: int, removed_on: date) -> list[tuple[str, int, int]]:
+    """Their shifts in this week and next (published or draft), on days from removed_on on, that haven't started:
+    (week, first slot, last slot). Started and past shifts stay as history."""
+    monday, t = free.this_monday(), shifts.now()
+    out = []
+    for week in (monday.isoformat(), (monday + timedelta(weeks=1)).isoformat()):
+        first = (removed_on - date.fromisoformat(week)).days * PER_DAY  # their first slot gone; negative = the whole week
+        mine = db.scalars(select(Shift.slot).where(Shift.week == week, Shift.user_id == user_id, Shift.slot >= first))
+        out += [(week, a, b) for a, b in shifts.runs(mine) if shifts.slot_start(week, a) > t]
+    return out
+
+
+@router.get("/{student_id}/frees")
+def frees(student_id: int, last_day: date | None = None, db: Session = Depends(get_db)):
+    """How many shifts removing them would free, for the Remove box. Same choice as the remove route."""
+    return {"shifts": len(freed(db, student(db, student_id).id, gone_from(last_day)))}
+
+
+@router.post("/{student_id}/remove")
+def remove(student_id: int, b: RemoveIn, tasks: BackgroundTasks, db: Session = Depends(get_db)):
+    """Take a student off now or after their last day, and free their shifts from then on.
+    Gaps in posted weeks are texted out if Ceasar chose Automatic; no alert and no text to him, since he did it."""
+    u = student(db, student_id)
+    gone = gone_from(b.last_day)
+    runs = freed(db, u.id, gone)
+    for week, a, z in runs:
+        db.execute(delete(Shift).where(Shift.week == week, Shift.user_id == u.id, Shift.slot.between(a, z)))
+    u.removed_on = gone
+    if gone == models.today():  # signed out everywhere now; a later date is caught on read when it comes
+        db.execute(delete(LoginSession).where(LoginSession.user_id == u.id))
+    db.commit()  # shifts and the date together
+    if settings.current_settings(db).auto_fill:
+        for week, a, z in runs:
+            s = db.get(Schedule, week)
+            if s and s.published_at:  # a draft's gaps are Ceasar's to fill before he publishes
+                shifts.text_helpers(tasks, db, week, a, z, exclude=u.id)
+    return as_json(u)
+
+
+@router.post("/{student_id}/restore")
+def restore(student_id: int, db: Session = Depends(get_db)):
+    """Undo a removal: same account, password, phone and free hours. Shifts freed earlier don't come back."""
+    u = student(db, student_id)
+    u.removed_on = None
+    db.commit()
     return as_json(u)

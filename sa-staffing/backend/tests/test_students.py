@@ -1,11 +1,17 @@
 from concurrent.futures import ThreadPoolExecutor
-from datetime import date
+from datetime import date, datetime
 from threading import Barrier, BrokenBarrierError
 
+import pytest
+from fastapi.testclient import TestClient
 from sqlalchemy import select
 
-from app.models import FreeHours, Schedule, Shift, User
+from app import main
+from app.free import CENTRAL
+from app.models import Alert, FreeHours, Schedule, Shift, User, now as utc_now
+from app.schedule import cut
 from tests.conftest import make_user, needs_db
+from tests.test_shifts import GAP, NEXT, THIS, gaps, put_on, sa, sent, week  # noqa: F401 - fixtures used below
 
 pytestmark = needs_db
 
@@ -210,3 +216,129 @@ def test_two_signups_at_the_same_moment_only_one_wins(client, db, monkeypatch):
         codes = pool.map(lambda pw: client.post("/api/signup", json={**SIGNUP, "password": pw}).status_code,
                          ["firstpass11", "secondpass22"])
     assert sorted(codes) == [200, 409]
+
+
+# ── removing and restoring a student ──────────────────────────────────────────
+@pytest.fixture()
+def tuesday(monkeypatch):
+    """Tuesday Dec 15, 10:00 AM in Texas; this week started Monday Dec 14."""
+    monkeypatch.setattr("app.models.today", lambda: date(2026, 12, 15))
+    monkeypatch.setattr("app.free.this_monday", lambda: date(2026, 12, 14))
+    monkeypatch.setattr("app.shifts.now", lambda: datetime(2026, 12, 15, 10, 0, tzinfo=CENTRAL))
+
+
+REMOVED = "You've been removed from the team. Ask Ceasar if you think this is a mistake."
+
+
+def login(email: str) -> int:
+    """Status of a fresh browser signing in with the test password."""
+    return TestClient(main.app).post("/api/login", json={"email": email, "password": "longenough1"}).status_code
+
+
+def test_remove_now(manager_client, db, tuesday, sent):
+    ana, _ = sa(db, "ana")
+    bo, _ = sa(db, "bo")
+    db.get(User, ana).phone, db.get(User, bo).phone = "8065550111", "8065550112"
+    db.commit()
+    r = manager_client.post(f"/api/students/{ana}/remove", json={"last_day": None})
+    assert r.status_code == 200 and r.json()["removed_on"] == "2026-12-15"
+    r = TestClient(main.app).post("/api/login", json={"email": "ana@ttu.edu", "password": "longenough1"})
+    assert r.status_code == 403 and r.json()["detail"] == REMOVED  # only told after the right password
+    r = TestClient(main.app).post("/api/login", json={"email": "ana@ttu.edu", "password": "wrongpass99"})
+    assert r.status_code == 401 and r.json()["detail"] == "Wrong email or password"  # a stranger learns nothing
+    nxt = manager_client.get(f"/api/schedule/{NEXT}").json()
+    assert [s["id"] for s in nxt["students"]] == [bo]  # not listed, so not drafted either
+    assert not db.scalars(select(Shift).where(Shift.user_id == ana)).all()
+    manager_client.post(f"/api/schedule/{NEXT}/publish")
+    assert [p for p, _ in sent] == ["8065550112"]  # Bo told the week is posted, Ana not
+
+
+def test_removed_signed_out_now(manager_client, db, tuesday):
+    ana, c = sa(db, "ana")
+    assert c.get("/api/me").status_code == 200
+    manager_client.post(f"/api/students/{ana}/remove", json={})
+    assert c.get("/api/me").status_code == 401  # the open browser, on its very next request
+
+
+def test_remove_after_last_day(manager_client, db, tuesday, monkeypatch):
+    ana, c = sa(db, "ana")
+    r = manager_client.post(f"/api/students/{ana}/remove", json={"last_day": "2026-12-18"})
+    assert r.json()["removed_on"] == "2026-12-19"  # gone from the day after Friday
+    assert c.get("/api/me").status_code == 200 and login("ana@ttu.edu") == 200
+    r = manager_client.post(f"/api/students/{ana}/remove", json={"last_day": "2026-12-14"})
+    assert r.status_code == 422 and r.json()["detail"] == "Pick today or a later day"
+    monkeypatch.setattr("app.models.today", lambda: date(2026, 12, 19))
+    assert c.get("/api/me").status_code == 401 and login("ana@ttu.edu") == 403  # nothing ran overnight: checked on read
+
+
+def test_remove_unknown_or_manager_is_404(manager_client, db, tuesday):
+    ceasar = db.scalar(select(User.id).where(User.role == "manager"))
+    for sid in (9999, ceasar):
+        assert manager_client.post(f"/api/students/{sid}/remove", json={}).status_code == 404
+        assert manager_client.post(f"/api/students/{sid}/restore").status_code == 404
+
+
+def test_cut_after_last_day():
+    free = "1" * 90
+    assert cut(free, THIS, date(2026, 12, 16)) == "1" * 36 + "0" * 54  # gone Wednesday: free Mon and Tue only
+    assert cut(free, THIS, None) == free
+    assert cut(free, THIS, date(2026, 12, 26)) == free  # leaves in a later week
+    assert cut(free, THIS, date(2026, 12, 7)) == "0" * 90  # gone before this week
+
+
+def test_remove_frees_unstarted_only(manager_client, db, tuesday):
+    db.add_all([Schedule(week=THIS, published_at=utc_now()), Schedule(week=NEXT)])
+    ana, _ = sa(db, "ana")
+    mon, tue_am, tue_pm, thu = range(2, 8), range(20, 26), range(30, 34), range(56, 62)
+    put_on(db, THIS, ana, [*mon, *tue_am, *tue_pm, *thu])  # Tue 9:00-12:00 has started, Tue 1:00-3:00 hasn't
+    put_on(db, NEXT, ana, range(0, 6))  # a draft week counts too
+    assert manager_client.get(f"/api/students/{ana}/frees").json() == {"shifts": 3}
+    assert manager_client.get(f"/api/students/{ana}/frees?last_day=2026-12-21").json() == {"shifts": 0}
+    manager_client.post(f"/api/students/{ana}/remove", json={})
+    db.expire_all()
+    left = db.execute(select(Shift.week, Shift.slot).where(Shift.user_id == ana).order_by(Shift.slot)).all()
+    assert left == [(THIS, s) for s in [*mon, *tue_am]]  # history and the shift she's on now stay
+
+
+def test_remove_auto_texts_helpers(manager_client, db, tuesday, sent):
+    gaps(db, auto_fill=True)
+    db.add(Schedule(week=THIS, published_at=utc_now()))
+    db.scalar(select(User).where(User.role == "manager")).phone = "8065550100"
+    ana, _ = sa(db, "ana")
+    bo, _ = sa(db, "bo")
+    db.get(User, ana).phone, db.get(User, bo).phone = "8065550111", "8065550112"
+    put_on(db, THIS, ana, range(56, 62))  # Thu 9:00-12:00
+    manager_client.post(f"/api/students/{ana}/remove", json={})
+    assert [p for p, _ in sent] == ["8065550112"]  # Bo asked to help; not Ceasar (he did it), not Ana
+    assert sent[0][1].startswith("Ceasar needs help Thu Dec 17")
+    assert not db.scalars(select(Alert)).all()  # no can't-make-it alert: Ceasar did it
+
+
+def test_pickup_respects_last_day(db, week, monkeypatch):
+    monkeypatch.setattr("app.models.today", lambda: date(2026, 12, 14))
+    db.execute(Shift.__table__.delete().where(Shift.week == THIS, Shift.slot.in_(range(20, 26)), Shift.user_id == week[0]))
+    db.commit()  # Tue 9:00-12:00 is short too
+    ana, ana_c = sa(db, "ana")
+    _, bo_c = sa(db, "bo")
+    db.get(User, ana).removed_on = date(2026, 12, 15)  # leaving after Monday
+    db.commit()
+    assert ana_c.get("/api/shifts").json()["weeks"][0]["open"] == [{"first": 2, "last": 7}]
+    assert bo_c.get("/api/shifts").json()["weeks"][0]["open"] == [{"first": 2, "last": 7}, {"first": 20, "last": 25}]
+    assert ana_c.post(f"/api/shifts/{THIS}/pickup", json={"first": 20, "last": 25}).status_code == 409
+
+
+def test_signup_refused_when_removed(client, db, tuesday):
+    u = make_user(db, "maria@ttu.edu", "sa", name="Maria")
+    u.removed_on = date(2026, 12, 15)
+    db.commit()
+    r = client.post("/api/signup", json=SIGNUP)
+    assert r.status_code == 403 and r.json()["detail"] == REMOVED
+    assert login("maria@ttu.edu") == 401  # no account was made
+
+
+def test_restore(manager_client, db, tuesday):
+    ana, _ = sa(db, "ana")
+    manager_client.post(f"/api/students/{ana}/remove", json={})
+    r = manager_client.post(f"/api/students/{ana}/restore")
+    assert r.status_code == 200 and r.json()["removed_on"] is None
+    assert login("ana@ttu.edu") == 200  # same password as before

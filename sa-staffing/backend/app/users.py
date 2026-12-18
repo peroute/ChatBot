@@ -19,7 +19,7 @@ from sqlalchemy.orm import Session
 
 from .config import WEB_ORIGIN
 from .db import get_db
-from .models import LoginSession, User, now
+from .models import LoginSession, User, now, removed
 
 MIN_PASSWORD = 10
 COOKIE = "sa_session"
@@ -79,14 +79,14 @@ def start_session(db: Session, user: User, response: Response) -> None:
 
 
 def current_user(sa_session: str | None = Cookie(default=None), db: Session = Depends(get_db)) -> User:
-    """The signed-in user, from the session cookie. 401 when missing, unknown, expired or not signed up."""
+    """The signed-in user, from the session cookie. 401 when missing, unknown, expired, not signed up or removed."""
     s = db.get(LoginSession, token_hash(sa_session)) if sa_session else None
     if s and s.expires_at < now():
         db.delete(s)
         db.commit()
         s = None
     user = db.get(User, s.user_id) if s else None
-    if not user or not user.password_hash:
+    if not user or not user.password_hash or removed(user):
         raise HTTPException(401, "Please sign in")
     return user
 

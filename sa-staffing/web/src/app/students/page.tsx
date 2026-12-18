@@ -1,14 +1,15 @@
 "use client";
-import { Pencil, Plus, Search, Send } from "lucide-react";
+import { Pencil, Plus, RotateCcw, Search, Send, UserMinus } from "lucide-react";
 import { useState, type FormEvent } from "react";
 import { Shell } from "@/components/shell";
-import { Button, Card, ErrorBox, Field, Modal, Pill, useToast } from "@/components/ui";
+import { Button, Card, ErrorBox, Field, inputCls, Modal, Pill, useToast } from "@/components/ui";
 import { api, BASE, useApi } from "@/lib/api";
-import { cn, initials, weekLabel } from "@/lib/utils";
+import { cn, initials, showPhone, weekLabel } from "@/lib/utils";
 
 type Student = { id: number; name: string; email: string; phone: string | null; status: "invited" | "signed_up";
   changes: { week: string; note: string | null }[]; // weeks that differ from their normal one, from this week on
-  hours_next_week: number | null }; // null until next week's schedule is opened
+  hours_next_week: number | null; // null until next week's schedule is opened
+  removed_on: string | null }; // first day they're gone (Texas date); null = active
 type Filter = "all" | Student["status"];
 type Form = { id?: number; name: string; email: string; phone: string };
 
@@ -18,7 +19,14 @@ const FILTERS: { key: Filter; label: string }[] = [
   { key: "invited", label: "Invited" },
 ];
 
-const showPhone = (p: string) => `(${p.slice(0, 3)}) ${p.slice(3, 6)}-${p.slice(6)}`;
+/** Today in Texas as "2026-12-18", the same calendar the server uses for removal dates. */
+const texasToday = () => new Date().toLocaleDateString("en-CA", { timeZone: "America/Chicago" });
+/** "2026-12-18" plus n days, still as "YYYY-MM-DD". In UTC so no time zone can shift the day. */
+const addDays = (day: string, n: number) => new Date(Date.parse(`${day}T00:00:00Z`) + n * 864e5).toISOString().slice(0, 10);
+/** "2026-12-18" → "Dec 18". */
+const dayLabel = (day: string) =>
+  new Date(`${day}T00:00:00Z`).toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" });
+
 const inviteText = (s: Student) =>
   `Hi ${s.name.split(/\s+/)[0]}, you've been added to TTU SA Staffing. Sign up with ${s.email} to set the hours you're free: ${window.location.origin}${BASE}/signup`;
 
@@ -37,12 +45,25 @@ function Students() {
   const [filter, setFilter] = useState<Filter>("all");
   const [form, setForm] = useState<Form | null>(null);
   const [copyBox, setCopyBox] = useState<string | null>(null); // shown when the browser blocks the clipboard
+  const [removing, setRemoving] = useState<Student | null>(null);
 
-  const all = students ?? [];
+  const today = texasToday();
+  const gone = (students ?? []).filter((s) => s.removed_on && s.removed_on <= today);
+  const all = (students ?? []).filter((s) => !gone.includes(s)); // still here, including those leaving later
   const needle = q.trim().toLowerCase();
   const shown = all.filter((s) => (filter === "all" || s.status === filter)
     && (s.name.toLowerCase().includes(needle) || s.email.includes(needle)));
   const signedUp = all.filter((s) => s.status === "signed_up").length;
+
+  const restore = async (s: Student) => {
+    try {
+      await api(`/api/students/${s.id}/restore`, { method: "POST" });
+      reload();
+      toast(`${s.name} restored`);
+    } catch (e) {
+      toast((e as Error).message);
+    }
+  };
 
   const copyInvite = async (s: Student) => {
     const text = inviteText(s);
@@ -102,6 +123,7 @@ function Students() {
                       <div className="min-w-0">
                         <div className="font-semibold">{s.name}</div>
                         <div className="truncate text-xs text-muted">{s.email}</div>
+                        {s.removed_on && <div className="text-xs font-semibold text-muted">Leaving after {dayLabel(addDays(s.removed_on, -1))}</div>}
                       </div>
                     </div>
                   </td>
@@ -120,19 +142,42 @@ function Students() {
                       <Button className="h-8 px-2.5 text-xs" onClick={() => setForm({ id: s.id, name: s.name, email: s.email, phone: s.phone ?? "" })}>
                         <Pencil className="size-3.5" />Edit
                       </Button>
+                      {s.removed_on
+                        ? <Button className="h-8 px-2.5 text-xs" onClick={() => restore(s)}><RotateCcw className="size-3.5" />Restore</Button>
+                        : <Button className="h-8 px-2.5 text-xs" onClick={() => setRemoving(s)}><UserMinus className="size-3.5" />Remove</Button>}
                     </div>
                   </td>
                 </tr>
               ))}
               {shown.length === 0 && (
                 <tr><td colSpan={6} className="px-4 py-10 text-center text-sm text-muted">
-                  {all.length === 0 ? "No students yet. Add one to send them an invite." : "No students match."}
+                  {!students.length ? "No students yet. Add one to send them an invite." : "No students match."}
                 </td></tr>
               )}
             </tbody>
           </table>
         </Card>
       )}
+
+      {gone.length > 0 && (
+        <details className="mt-5">
+          <summary className="cursor-pointer text-sm font-bold">Removed ({gone.length})</summary>
+          <Card className="mt-2">
+            {gone.map((s) => (
+              <div key={s.id} className="flex items-center gap-3 border-b border-line px-4 py-3 text-sm last:border-0">
+                <div className="mr-auto min-w-0">
+                  <div className="font-semibold">{s.name}</div>
+                  <div className="truncate text-xs text-muted">{s.email} · last day {dayLabel(addDays(s.removed_on!, -1))}</div>
+                </div>
+                <Button className="h-8 px-2.5 text-xs" onClick={() => restore(s)}><RotateCcw className="size-3.5" />Restore</Button>
+              </div>
+            ))}
+          </Card>
+        </details>
+      )}
+
+      {removing && <RemoveBox s={removing} today={today} onClose={() => setRemoving(null)}
+        onDone={(msg) => { setRemoving(null); reload(); toast(msg); }} />}
 
       {form && <StudentForm form={form} onClose={() => setForm(null)} onSaved={(msg) => { setForm(null); reload(); toast(msg); }} />}
 
@@ -183,6 +228,59 @@ function StudentForm({ form, onClose, onSaved }: { form: Form; onClose: () => vo
         <div className="flex justify-end gap-2 pt-1">
           <Button type="button" onClick={onClose}>Cancel</Button>
           <Button type="submit" variant="primary" busy={busy} disabled={!f.name.trim() || !f.email.trim()}>{editing ? "Save" : "Add"}</Button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
+/** Remove now, or after a last day. Shows how many of their shifts it frees before Ceasar confirms. */
+function RemoveBox({ s, today, onClose, onDone }: { s: Student; today: string; onClose: () => void; onDone: (msg: string) => void }) {
+  const [later, setLater] = useState(false);
+  const [lastDay, setLastDay] = useState(today);
+  const [err, setErr] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const day = later ? lastDay : null; // null = remove now
+  // the same choice the Remove button sends, so the count matches what happens; refetched when the choice changes
+  const frees = useApi<{ shifts: number }>(later && !lastDay ? null : `/api/students/${s.id}/frees${day ? `?last_day=${day}` : ""}`);
+  const from = day ? addDays(day, 1) : today;
+  const n = frees.data?.shifts;
+
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    try {
+      await api(`/api/students/${s.id}/remove`, { body: { last_day: day } });
+      onDone(day ? `${s.name} leaves after ${dayLabel(day)}` : `${s.name} removed`);
+    } catch (e) {
+      setErr((e as Error).message);
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Modal title={`Remove ${s.name}?`} onClose={onClose}>
+      <form onSubmit={submit} className="space-y-3 text-sm">
+        <label className="flex items-center gap-2">
+          <input type="radio" name="when" checked={!later} onChange={() => { setLater(false); setErr(null); }} className="accent-brand" />
+          Remove now
+        </label>
+        <label className="flex items-center gap-2">
+          <input type="radio" name="when" checked={later} onChange={() => { setLater(true); setErr(null); }} className="accent-brand" />
+          Remove after their last day
+        </label>
+        {later && (
+          <input type="date" min={today} value={lastDay} onChange={(e) => { setLastDay(e.target.value); setErr(null); }}
+            aria-label="Last day" className={cn(inputCls, "ml-6 w-auto")} />
+        )}
+        <p className="text-muted">
+          {n === undefined ? "\u00a0" : n === 0 ? "No shifts to free." : `This frees ${n} shift${n === 1 ? "" : "s"} from ${dayLabel(from)} on.`}
+        </p>
+        <p className="text-xs text-muted">They can&apos;t sign in from then on. Their past shifts stay in old schedules, and you can Restore them.</p>
+        {(err || frees.error) && <ErrorBox>{err || frees.error}</ErrorBox>}
+        <div className="flex justify-end gap-2 pt-1">
+          <Button type="button" autoFocus onClick={onClose}>Cancel</Button>
+          <Button type="submit" variant="primary" busy={busy} disabled={later && !lastDay}>Remove</Button>
         </div>
       </form>
     </Modal>
