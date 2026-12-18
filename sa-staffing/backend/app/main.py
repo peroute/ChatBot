@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session
 from .config import WEB_ORIGIN
 from .db import Base, engine, get_db
 from . import free, schedule, settings, shifts, students
-from .models import LoginSession, User, now
+from .models import LoginSession, User, now, removed
 from .users import (COOKIE, DUMMY_HASH, MIN_PASSWORD, current_user, hash_password, norm_email, start_session, token_hash,
                     verify_password)
 
@@ -49,6 +49,7 @@ class LoginIn(BaseModel):
     password: str
 
 
+REMOVED = "You've been removed from the team. Ask Ceasar if you think this is a mistake."
 LOGIN_TRIES, LOGIN_WINDOW = 8, 600  # wrong passwords allowed per email and per address, in this many seconds (as kb-curation)
 _login_fails: dict[str, list[float]] = {}
 _login_lock = threading.Lock()
@@ -81,6 +82,8 @@ def login(b: LoginIn, request: Request, response: Response, db: Session = Depend
         raise HTTPException(401, "Wrong email or password")
     with _login_lock:
         _login_fails.pop(keys[0], None)
+    if removed(user):  # only after the right password, so a stranger never learns the account exists
+        raise HTTPException(403, REMOVED)
     start_session(db, user, response)
     return {"name": user.name, "role": user.role}
 
@@ -107,6 +110,8 @@ def signup(b: SignupIn, response: Response, db: Session = Depends(get_db)):
     user = db.scalar(select(User).where(User.email == email, User.role == "sa").with_for_update())
     if not user:  # also a manager's email: sign-up never touches a manager account
         raise HTTPException(403, "Ceasar hasn't added this email yet. Ask him to add you.")
+    if removed(user):
+        raise HTTPException(403, REMOVED)
     if user.password_hash:
         raise HTTPException(409, "This email already has an account. Sign in instead.")
     if user.phone and user.phone != phone:  # Ceasar entered one: it must be theirs

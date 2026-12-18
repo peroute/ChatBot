@@ -13,10 +13,10 @@ from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from . import free, texts
+from . import free, models, texts
 from .db import get_db
 from .draft import PER_DAY, Rules, draft
-from .models import Alert, DraftRules, FreeHours, PostedFree, Schedule, Shift, User, now
+from .models import Alert, DraftRules, FreeHours, PostedFree, Schedule, Shift, User, active_on, now
 from .users import require_manager
 
 SLOTS = free.SLOTS
@@ -90,12 +90,24 @@ def check_week(week: str) -> tuple[str, bool]:
 
 def free_for_week(db: Session, week: str) -> dict[int, str]:
     """Every student's free slots that week. A published week answers from its snapshot (no row = never free),
-    unless it has none at all: published before snapshots existed."""
+    unless it has none at all: published before snapshots existed.
+    Cut off from the day a student is removed, so someone leaving after Friday is drafted and offered spots until then only."""
     s = db.get(Schedule, week)
     snap = {p.user_id: p.slots for p in db.scalars(select(PostedFree).where(PostedFree.week == week))}
     if s and s.published_at and snap:
-        return {uid: snap.get(uid, "0" * SLOTS) for uid in db.scalars(select(User.id).where(User.role == "sa"))}
-    return live_free(db, week)
+        out = {uid: snap.get(uid, "0" * SLOTS) for uid in db.scalars(select(User.id).where(User.role == "sa"))}
+    else:
+        out = live_free(db, week)
+    gone = dict(db.execute(select(User.id, User.removed_on).where(User.role == "sa", User.removed_on.is_not(None))).all())
+    return {uid: cut(slots, week, gone.get(uid)) for uid, slots in out.items()}
+
+
+def cut(slots: str, week: str, removed_on: date | None) -> str:
+    """The week's free slots with every day from removed_on on marked not free."""
+    if removed_on is None:
+        return slots
+    keep = max(0, min(5, (removed_on - date.fromisoformat(week)).days)) * PER_DAY  # days of this week they're still here
+    return slots[:keep] + "0" * (SLOTS - keep)
 
 
 def live_free(db: Session, week: str) -> dict[int, str]:
@@ -125,8 +137,9 @@ def stretch_at(slots: list[list[int]], need: int, slot: int) -> tuple[int, int] 
 
 
 def texters(db: Session) -> list[User]:
-    """Students who signed up (agreed to texts) and gave a phone."""
-    return list(db.scalars(select(User).where(User.role == "sa", User.phone.is_not(None), User.password_hash.is_not(None))))
+    """Students who signed up (agreed to texts), gave a phone and aren't removed."""
+    return list(db.scalars(select(User).where(User.role == "sa", User.phone.is_not(None), User.password_hash.is_not(None),
+                                              active_on(models.today()))))
 
 
 def add_draft(db: Session, week: str) -> None:
@@ -145,7 +158,9 @@ def week_view(db: Session, week: str, editable: bool) -> dict:
     on = Counter(uid for people in slots for uid in people)
     fr = free_for_week(db, week)
     students = [{"id": u.id, "name": u.name, "free": fr[u.id], "hours": on[u.id] / 2}
-                for u in db.scalars(select(User).where(User.role == "sa").order_by(User.name, User.id))]
+                # anyone here on any day of the week, so old schedules keep the names of students who left since
+                for u in db.scalars(select(User).where(User.role == "sa", active_on(date.fromisoformat(week)))
+                                    .order_by(User.name, User.id))]
     return {"week": week, "editable": editable, "exists": s is not None,
             # always UTC: read back from Postgres it comes in the server's time zone, so the same moment would print differently
             "published_at": s.published_at.astimezone(timezone.utc).isoformat() if s and s.published_at else None,

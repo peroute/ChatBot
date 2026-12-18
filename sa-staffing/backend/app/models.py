@@ -1,9 +1,10 @@
 """Data model: people (Ceasar and the Student Assistants), their sign-in sessions, when students are free, and the schedule."""
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
+from zoneinfo import ZoneInfo
 
-from sqlalchemy import DateTime, ForeignKey, String
+from sqlalchemy import ColumnElement, Date, DateTime, ForeignKey, String, or_
 from sqlalchemy.orm import Mapped, mapped_column
 
 from .db import Base
@@ -14,6 +15,11 @@ TS = DateTime(timezone=True)
 def now() -> datetime:
     """The current time in UTC (shown in Central time by the web app)."""
     return datetime.now(timezone.utc)
+
+
+def today() -> date:
+    """Today's date in Texas, where the students work (tests set it)."""
+    return now().astimezone(ZoneInfo("America/Chicago")).date()
 
 
 class User(Base):
@@ -30,6 +36,17 @@ class User(Base):
     password_hash: Mapped[str | None] = mapped_column(String(200))  # None = invited, not signed up yet
     signed_up_at: Mapped[datetime | None] = mapped_column(TS)  # signing up = agreeing to texts (said on the page), so also when they agreed
     created_at: Mapped[datetime] = mapped_column(TS, default=now)
+    removed_on: Mapped[date | None] = mapped_column(Date)  # first day they're gone (Texas date); None = active. Checked on read
+
+
+def active_on(day: date) -> ColumnElement[bool]:
+    """SQL condition: the user isn't removed yet on `day`."""
+    return or_(User.removed_on.is_(None), User.removed_on > day)
+
+
+def removed(u: User) -> bool:
+    """True once the user's removal date has come: they can't sign in, sign up or use a session."""
+    return u.removed_on is not None and u.removed_on <= today()
 
 
 class LoginSession(Base):
