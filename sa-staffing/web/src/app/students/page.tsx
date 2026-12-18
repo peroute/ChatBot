@@ -4,7 +4,7 @@ import { useState, type FormEvent } from "react";
 import { Shell } from "@/components/shell";
 import { Button, Card, ErrorBox, Field, inputCls, Modal, Pill, useToast } from "@/components/ui";
 import { api, BASE, useApi } from "@/lib/api";
-import { cn, initials, weekLabel } from "@/lib/utils";
+import { cn, initials, showPhone, weekLabel } from "@/lib/utils";
 
 type Student = { id: number; name: string; email: string; phone: string | null; status: "invited" | "signed_up";
   changes: { week: string; note: string | null }[]; // weeks that differ from their normal one, from this week on
@@ -27,7 +27,6 @@ const addDays = (day: string, n: number) => new Date(Date.parse(`${day}T00:00:00
 const dayLabel = (day: string) =>
   new Date(`${day}T00:00:00Z`).toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" });
 
-const showPhone = (p: string) => `(${p.slice(0, 3)}) ${p.slice(3, 6)}-${p.slice(6)}`;
 const inviteText = (s: Student) =>
   `Hi ${s.name.split(/\s+/)[0]}, you've been added to TTU SA Staffing. Sign up with ${s.email} to set the hours you're free: ${window.location.origin}${BASE}/signup`;
 

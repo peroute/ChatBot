@@ -3,6 +3,7 @@ import { useState, type FormEvent } from "react";
 import { Shell } from "@/components/shell";
 import { Button, Card, ErrorBox, Field, useToast } from "@/components/ui";
 import { api, useApi, type Me } from "@/lib/api";
+import { showPhone } from "@/lib/utils";
 
 export default function SettingsPage() {
   return (
@@ -13,11 +14,12 @@ export default function SettingsPage() {
 }
 
 function Settings() {
-  const { data: me } = useApi<Me>("/api/me");
+  const { data: me, setData } = useApi<Me>("/api/me");
   return (
     <div className="mx-auto flex max-w-[560px] flex-col gap-5">
       <h1 className="text-xl font-bold">Settings</h1>
       <Password />
+      {me && <Phone current={me.phone} onSaved={(phone) => setData({ ...me, phone })} />}
       {me?.role === "manager" && <Gaps />}
     </div>
   );
@@ -54,6 +56,45 @@ function Password() {
         <Field label="Repeat new password" type="password" autoComplete="new-password" required value={f.again} onChange={(e) => setF({ ...f, again: e.target.value })} />
         {error && <ErrorBox>{error}</ErrorBox>}
         <div><Button variant="primary" type="submit" busy={busy}>Change password</Button></div>
+      </form>
+    </Card>
+  );
+}
+
+/** Everyone's phone: where texts and forgot-password codes go. Needs the current password for that reason. */
+function Phone({ current, onSaved }: { current: string | null; onSaved: (phone: string) => void }) {
+  const toast = useToast();
+  const [f, setF] = useState({ phone: "", password: "" });
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    setError(null);
+    try {
+      const r = await api<{ phone: string }>("/api/me/phone", { body: f });
+      onSaved(r.phone);
+      setF({ phone: "", password: "" });
+      toast("Phone saved");
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Card className="p-5">
+      <h2 className="mb-1 text-base font-bold">Phone</h2>
+      <p className="mb-3 text-sm text-muted">{current ? <>Texts and reset codes go to <b className="text-ink">{showPhone(current)}</b>.</> : "No phone on your account yet."}</p>
+      <form onSubmit={submit} className="flex flex-col gap-3">
+        <Field label="New phone" type="tel" inputMode="tel" autoComplete="tel-national" placeholder="806 555 0101" required
+          value={f.phone} onChange={(e) => { setF({ ...f, phone: e.target.value }); setError(null); }} />
+        <Field label="Current password" type="password" autoComplete="current-password" required
+          value={f.password} onChange={(e) => { setF({ ...f, password: e.target.value }); setError(null); }} />
+        {error && <ErrorBox>{error}</ErrorBox>}
+        <div><Button variant="primary" type="submit" busy={busy} disabled={!f.phone.trim() || !f.password}>Save phone</Button></div>
       </form>
     </Card>
   );

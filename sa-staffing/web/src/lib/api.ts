@@ -5,7 +5,7 @@ export const API = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8020";
 export const BASE = process.env.NEXT_PUBLIC_BASE_PATH ?? "";
 const UNREACHABLE = "Cannot reach the SA Staffing server. Is the backend running on port 8020?";
 
-export type Me = { id: number; name: string; email: string; role: "manager" | "sa" };
+export type Me = { id: number; name: string; email: string; role: "manager" | "sa"; phone: string | null };
 
 /** Call the API with the login cookie. Signed out (401) → the login page, then back here. Other errors throw the API's message. */
 export async function api<T = unknown>(path: string, opts: { method?: string; body?: unknown } = {}): Promise<T> {

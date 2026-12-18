@@ -18,8 +18,8 @@ from .config import WEB_ORIGIN
 from .db import Base, engine, get_db
 from . import free, schedule, settings, shifts, students, texts
 from .models import LoginSession, ResetCode, User, now, removed
-from .users import (COOKIE, DUMMY_HASH, MIN_PASSWORD, current_user, hash_password, norm_email, start_session, token_hash,
-                    verify_password)
+from .users import (COOKIE, DUMMY_HASH, MIN_PASSWORD, current_user, hash_password, norm_email, norm_phone, start_session,
+                    token_hash, verify_password)
 
 
 logging.basicConfig(format="%(levelname)s:     %(name)s - %(message)s")
@@ -199,7 +199,7 @@ def logout(response: Response, sa_session: str | None = Cookie(default=None), db
 
 @api.get("/api/me")
 def me(user: User = Depends(current_user)):
-    return {"id": user.id, "name": user.name, "email": user.email, "role": user.role}
+    return {"id": user.id, "name": user.name, "email": user.email, "role": user.role, "phone": user.phone}
 
 
 class PasswordIn(BaseModel):
@@ -219,6 +219,25 @@ def change_password(b: PasswordIn, user: User = Depends(current_user), sa_sessio
     db.execute(delete(LoginSession).where(LoginSession.user_id == user.id, LoginSession.token_hash != token_hash(sa_session or "")))
     db.commit()
     return {"ok": True}
+
+
+class PhoneIn(BaseModel):
+    phone: str
+    password: str
+
+
+@api.post("/api/me/phone")
+def change_phone(b: PhoneIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    """Change your own phone (Ceasar too). Needs your password: reset codes go to this phone,
+    so someone at an unlocked laptop could otherwise point it at theirs and take the account."""
+    if not verify_password(b.password, user.password_hash or ""):
+        raise HTTPException(400, "Wrong password")
+    try:
+        user.phone = norm_phone(b.phone)
+    except ValueError as e:
+        raise HTTPException(422, str(e)) from e
+    db.commit()
+    return {"phone": user.phone}
 
 
 app.include_router(api)
