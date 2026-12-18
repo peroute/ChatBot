@@ -58,3 +58,4 @@ AGENTS.md
 .idea/
 *.swp
 *.swo
+sa-staffing/backend/send_test_text.py
