@@ -131,6 +131,16 @@ class PostedFree(Base):
     slots: Mapped[str] = mapped_column(String(90))
 
 
+class PostedShift(Base):
+    """A week's shifts as students last saw them, saved at Unpublish, so the next publish texts only those whose shifts changed.
+    Taken at Unpublish, not Publish: pick-ups and drops while published are the students' own doing, not changes to tell them about."""
+
+    __tablename__ = "posted_shifts"
+    week: Mapped[str] = mapped_column(String(10), primary_key=True)
+    slot: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+
+
 class ResetCode(Base):
     """A 6-digit forgot-password code sent by text. Only its hash is stored, like session tokens.
     Rows are kept after use: they count toward the 3-an-hour limit."""

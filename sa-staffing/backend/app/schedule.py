@@ -3,7 +3,7 @@
 The draft rules limit only the draft. His own adds and removes are never checked against them."""
 from __future__ import annotations
 
-from collections import Counter
+from collections import Counter, defaultdict
 from dataclasses import asdict
 from datetime import date, timedelta, timezone
 
@@ -16,7 +16,7 @@ from sqlalchemy.orm import Session
 from . import free, models, texts
 from .db import get_db
 from .draft import PER_DAY, Rules, draft
-from .models import Alert, DraftRules, FreeHours, PostedFree, Schedule, Shift, User, active_on, now
+from .models import Alert, DraftRules, FreeHours, PostedFree, PostedShift, Schedule, Shift, User, active_on, now
 from .users import require_manager
 
 SLOTS = free.SLOTS
@@ -142,6 +142,24 @@ def texters(db: Session) -> list[User]:
                                               active_on(models.today()))))
 
 
+def to_text(db: Session, week: str) -> tuple[list[User], bool]:
+    """Who publishing the week would text, and whether it's a re-publish.
+    First publish: every texter. Re-publish: only texters whose shifts differ from what they saw before Unpublish.
+    "Published before" = its free time was frozen (kept through Unpublish); the saved shifts may be empty, so they can't tell."""
+    people = texters(db)
+    if db.scalar(select(PostedFree.week).where(PostedFree.week == week).limit(1)) is None:
+        return people, False
+
+    def slots_by_user(model) -> defaultdict[int, set[int]]:
+        out: defaultdict[int, set[int]] = defaultdict(set)
+        for uid, slot in db.execute(select(model.user_id, model.slot).where(model.week == week)):
+            out[uid].add(slot)
+        return out
+
+    now_on, saw = slots_by_user(Shift), slots_by_user(PostedShift)
+    return [u for u in people if now_on[u.id] != saw[u.id]], True
+
+
 def add_draft(db: Session, week: str) -> None:
     """Adds a fresh draft's shifts for the week to the session (the caller commits)."""
     names = {u.id: u.name for u in db.scalars(select(User).where(User.role == "sa"))}
@@ -157,6 +175,7 @@ def week_view(db: Session, week: str, editable: bool) -> dict:
         slots[sh.slot].append(sh.user_id)
     on = Counter(uid for people in slots for uid in people)
     fr = free_for_week(db, week)
+    who, again = to_text(db, week)
     students = [{"id": u.id, "name": u.name, "free": fr[u.id], "hours": on[u.id] / 2}
                 # anyone here on any day of the week, so old schedules keep the names of students who left since
                 for u in db.scalars(select(User).where(User.role == "sa", active_on(date.fromisoformat(week)))
@@ -170,7 +189,7 @@ def week_view(db: Session, week: str, editable: bool) -> dict:
                        for a, name in db.execute(select(Alert, User.name).join(User, User.id == Alert.user_id)
                                                  .where(Alert.week == week, Alert.dismissed_at.is_(None))
                                                  .order_by(Alert.created_at.desc(), Alert.id.desc()))],
-            "texts_on_publish": len(texters(db))}
+            "texts_on_publish": len(who), "republish": again}
 
 
 def open_week(db: Session, week: str, unpublished: bool = False) -> tuple[str, Schedule]:
@@ -244,26 +263,33 @@ def remove_from_slot(week: str, slot: int, user_id: int, db: Session = Depends(g
 
 @router.post("/{week}/publish")
 def publish(week: str, tasks: BackgroundTasks, db: Session = Depends(get_db)):
-    """Locks the week, freezes everyone's free time for it, and texts the students (the page asks first).
+    """Locks the week, freezes everyone's free time for it, and texts the students (the page asks first):
+    everyone the first time, only those whose shifts changed on a re-publish.
     The time is the latest publish, so it changes after Unpublish and publish again."""
     week, s = open_week(db, week)
     if s.published_at:  # a stale tab or a double click: never text everyone twice or retake the frozen free time
         raise HTTPException(409, "Already published")
+    who, again = to_text(db, week)  # before the free time is retaken: its being there is what says "re-publish"
     db.execute(delete(PostedFree).where(PostedFree.week == week))
     db.add_all(PostedFree(week=week, user_id=uid, slots=slots) for uid, slots in live_free(db, week).items())
+    db.execute(delete(PostedShift).where(PostedShift.week == week))
     s.published_at = now()
     db.commit()
     d = date.fromisoformat(week)
-    for u in texters(db):
-        tasks.add_task(texts.send_text, u.phone,
-                       f"Your SA schedule for the week of {d:%b} {d.day} is posted. Check it here: {texts.link('/my-shifts')}")
+    for u in who:
+        tasks.add_task(texts.send_text, u.phone, f"Your SA schedule for the week of {d:%b} {d.day} "
+                                                 f"{'changed' if again else 'is posted'}. Check it here: {texts.link('/my-shifts')}")
     return week_view(db, week, True)
 
 
 @router.post("/{week}/unpublish")
 def unpublish(week: str, db: Session = Depends(get_db)):
-    """Back to a draft Ceasar can edit or redraft; students stop seeing it until he publishes again."""
+    """Back to a draft Ceasar can edit or redraft; students stop seeing it until he publishes again.
+    Saves the shifts as students saw them, so the next publish texts only who changed."""
     week, s = open_week(db, week)
+    db.execute(delete(PostedShift).where(PostedShift.week == week))
+    db.add_all(PostedShift(week=week, slot=sh.slot, user_id=sh.user_id)
+               for sh in db.scalars(select(Shift).where(Shift.week == week)))
     s.published_at = None
     db.commit()
     return week_view(db, week, True)
