@@ -41,7 +41,7 @@ const place = (s: Stretch, minPx = 0): CSSProperties => ({
 /** The student's landing page: their shifts this week and next as a calendar, and open spots to pick up. */
 export default function MyShiftsPage() {
   const toast = useToast();
-  const { data, error, setData, reload } = useApi<Shifts>("/api/shifts");
+  const { data, error, setData, reload } = useApi<Shifts>("/api/shifts", true);
   const [tab, setTab] = useState(0); // 0 this week, 1 next
   const [sel, setSel] = useState<string | null>(null); // "m-<first>" your shift, "o-<first>" an open spot
   const [busy, setBusy] = useState(false);

@@ -53,7 +53,7 @@ function Schedule() {
   const next = useMemo(() => addWeeks(thisMonday(), 1), []);
   const asked = useSearchParams().get("week"); // a can't-make-it text links to the week of the drop
   const [week, setWeek] = useState(asked && /^\d{4}-\d{2}-\d{2}$/.test(asked) && asked <= next ? asked : next);
-  const { data: v, error, setData, reload } = useApi<View>(`/api/schedule/${week}`);
+  const { data: v, error, setData, reload } = useApi<View>(`/api/schedule/${week}`, true);
   const [picked, setPicked] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
@@ -62,7 +62,13 @@ function Schedule() {
   const [texting, setTexting] = useState<number | null>(null); // the slot whose "Text free students" box is open
   const toast = useToast();
 
-  const go = (n: number) => { setWeek(addWeeks(week, n)); setPicked(null); setErr(null); };
+  const go = (n: number) => {
+    const w = addWeeks(week, n);
+    setWeek(w);
+    window.history.replaceState(null, "", `?week=${w}`); // so a refresh stays on this week
+    setPicked(null);
+    setErr(null);
+  };
   /** Every change returns the whole week, so the page just shows what comes back. */
   const act = async (path: string, method: string, done?: string) => {
     setBusy(true);
