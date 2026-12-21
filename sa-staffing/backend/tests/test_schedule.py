@@ -226,11 +226,78 @@ def test_publish_texts(sched_client, db, sent):
     signed_up(db, "ana", "8065550101")
     signed_up(db, "bo", None)  # no phone
     make_user(db, "cy@ttu.edu", "sa", name="cy", phone="8065550103")  # invited, not signed up
-    assert sched_client.get(f"/api/schedule/{NEXT}").json()["texts_on_publish"] == 1
+    v = sched_client.get(f"/api/schedule/{NEXT}").json()
+    assert v["texts_on_publish"] == 1 and v["republish"] is False
     sched_client.post(f"/api/schedule/{NEXT}/publish")
-    assert sent == [("8065550101", "Your SA schedule for the week of Dec 21 is posted. Check it here: http://localhost:3020/my-shifts")]
+    assert sent == [("8065550101", POSTED)]
     sched_client.post(f"/api/schedule/{NEXT}/unpublish")
     assert len(sent) == 1  # no unpublish text
+
+
+POSTED = "Your SA schedule for the week of Dec 21 is posted. Check it here: http://localhost:3020/my-shifts"
+CHANGED = "Your SA schedule for the week of Dec 21 changed. Check it here: http://localhost:3020/my-shifts"
+
+
+def slots_of(db, uid: int) -> list[int]:
+    return list(db.scalars(select(Shift.slot).where(Shift.week == NEXT, Shift.user_id == uid)))
+
+
+def publish_then_unpublish(sched_client, sent) -> None:
+    """Open, publish and unpublish next week; forget the texts so far."""
+    sched_client.get(f"/api/schedule/{NEXT}")
+    sched_client.post(f"/api/schedule/{NEXT}/publish")
+    sched_client.post(f"/api/schedule/{NEXT}/unpublish")
+    sent.clear()
+
+
+def test_republish_texts_only_changed(sched_client, db, sent):
+    ana, _ = signed_up(db, "ana", "8065550101"), signed_up(db, "bo", "8065550102")
+    publish_then_unpublish(sched_client, sent)
+    sched_client.delete(f"/api/schedule/{NEXT}/slots/{slots_of(db, ana)[0]}/{ana}")
+    v = sched_client.get(f"/api/schedule/{NEXT}").json()
+    assert v["texts_on_publish"] == 1 and v["republish"] is True
+    sched_client.post(f"/api/schedule/{NEXT}/publish")
+    assert sent == [("8065550101", CHANGED)]
+
+
+def test_republish_without_changes_texts_nobody(sched_client, db, sent):
+    signed_up(db, "ana", "8065550101")
+    publish_then_unpublish(sched_client, sent)
+    assert sched_client.get(f"/api/schedule/{NEXT}").json()["texts_on_publish"] == 0
+    sched_client.post(f"/api/schedule/{NEXT}/publish")
+    assert sent == []
+
+
+def test_republish_texts_student_taken_off(sched_client, db, sent):
+    ana = signed_up(db, "ana", "8065550101")
+    publish_then_unpublish(sched_client, sent)
+    for s in slots_of(db, ana):
+        sched_client.delete(f"/api/schedule/{NEXT}/slots/{s}/{ana}")
+    sched_client.post(f"/api/schedule/{NEXT}/publish")
+    assert sent == [("8065550101", CHANGED)]
+
+
+def test_unpublish_twice_keeps_what_students_saw(sched_client, db, sent):
+    ana = signed_up(db, "ana", "8065550101")
+    publish_then_unpublish(sched_client, sent)
+    sched_client.delete(f"/api/schedule/{NEXT}/slots/{slots_of(db, ana)[0]}/{ana}")
+    r = sched_client.post(f"/api/schedule/{NEXT}/unpublish")  # a stale tab: must not save the edit as "what they saw"
+    assert r.status_code == 409 and r.json()["detail"] == "Not published"
+    sched_client.post(f"/api/schedule/{NEXT}/publish")
+    assert sent == [("8065550101", CHANGED)]
+
+
+def test_republish_ignores_pickups_while_published(sched_client, db, sent):
+    ana = signed_up(db, "ana", "8065550101")
+    sched_client.get(f"/api/schedule/{NEXT}")
+    sched_client.post(f"/api/schedule/{NEXT}/publish")
+    spare = next(s for s in range(90) if s not in slots_of(db, ana))
+    db.add(Shift(week=NEXT, slot=spare, user_id=ana))  # her own pick-up while published
+    db.commit()
+    sched_client.post(f"/api/schedule/{NEXT}/unpublish")
+    sent.clear()
+    sched_client.post(f"/api/schedule/{NEXT}/publish")
+    assert sent == []
 
 
 def test_alerts_in_view_and_dismiss(sched_client, db):

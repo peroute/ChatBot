@@ -47,7 +47,23 @@ export const slotLabel = (i: number) => `${DAYS[Math.floor(i / PER_DAY)]} ${cloc
 /** A stretch of slots on one day, start to end: (2, 7) → "9:00–12:00". */
 export const times = (first: number, last: number) => `${clock(first % PER_DAY)}–${clock((last % PER_DAY) + 1)}`;
 
-export type Now = { date: string; minutes: number }; // a moment in Texas: "2026-12-16" and minutes since midnight
+/** Slots in any order → [first, last] stretches, sorted. A stretch never crosses into the next day: [16, 17, 18] → [[16, 17], [18, 18]]. */
+export function stretches(on: Iterable<number>): [number, number][] {
+  const out: [number, number][] = [];
+  for (const i of [...on].sort((a, b) => a - b)) {
+    const last = out[out.length - 1];
+    if (last && i === last[1] + 1 && i % PER_DAY !== 0) last[1] = i;
+    else out.push([i, i]);
+  }
+  return out;
+}
+
+/** How a week's slot compares to the normal week: free in both, free only this week (extra), free only normally (lost), or neither. */
+export type Mark = "free" | "extra" | "lost" | null;
+export const compareToNormal = (slots: string, normal: string): Mark[] =>
+  [...slots].map((c, i) => (c === "1" ? (normal[i] === "1" ? "free" : "extra") : normal[i] === "1" ? "lost" : null));
+
+export type Now ={ date: string; minutes: number }; // a moment in Texas: "2026-12-16" and minutes since midnight
 
 /** The moment `d` in Texas, whatever the browser's time zone. */
 export function centralNow(d = new Date()): Now {

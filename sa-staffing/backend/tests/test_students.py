@@ -8,7 +8,7 @@ from sqlalchemy import select
 
 from app import main
 from app.free import CENTRAL
-from app.models import Alert, FreeHours, Schedule, Shift, User, now as utc_now
+from app.models import Alert, FreeHours, PostedFree, Schedule, Shift, User, now as utc_now
 from app.schedule import cut
 from tests.conftest import make_user, needs_db
 from tests.test_shifts import GAP, NEXT, THIS, gaps, put_on, sa, sent, week  # noqa: F401 - fixtures used below
@@ -49,9 +49,39 @@ def test_list_shows_different_weeks_from_this_week_on(manager_client, db, monkey
             (maria, "normal", None), (zoe, "normal", None)]
     db.add_all([FreeHours(user_id=u.id, week=week, slots="0" * 90, note=note) for u, week, note in rows])
     db.commit()
-    changes = {s["name"]: s["changes"] for s in manager_client.get("/api/students").json()}
+    changes = {s["name"]: [{"week": c["week"], "note": c["note"]} for c in s["changes"]]
+               for s in manager_client.get("/api/students").json()}
     assert changes == {"Ana": [], "Zoe": [], "Maria": [{"week": "2026-12-14", "note": "out of town"},
                                                        {"week": "2026-12-21", "note": None}]}
+
+
+ALL, NONE = "1" * 90, "0" * 90
+
+
+def test_list_shows_free_hours(manager_client, db, monkeypatch):
+    monkeypatch.setattr("app.free.this_monday", lambda: date(2026, 12, 14))
+    maria = make_user(db, "maria@ttu.edu", "sa", name="Maria", password="longenough1")
+    make_user(db, "ana@ttu.edu", "sa", name="Ana", password="longenough1")  # never set a normal week
+    db.add_all([FreeHours(user_id=maria.id, week="normal", slots=ALL),
+                FreeHours(user_id=maria.id, week="2026-12-21", slots="0" * 18 + "-" * 72, note="sick Monday")])
+    db.commit()
+    rows = {s["name"]: s for s in manager_client.get("/api/students").json()}
+    assert rows["Ana"]["normal"] == NONE and rows["Maria"]["normal"] == ALL
+    assert rows["Maria"]["changes"] == [{"week": "2026-12-21", "note": "sick Monday", "slots": "0" * 18 + "1" * 72, "posted": False}]
+
+
+def test_list_posted_week_uses_frozen_hours(manager_client, db, monkeypatch):
+    monkeypatch.setattr("app.free.this_monday", lambda: date(2026, 12, 14))
+    maria = make_user(db, "maria@ttu.edu", "sa", name="Maria", password="longenough1")
+    frozen = "1" * 18 + "0" * 72
+    db.add_all([FreeHours(user_id=maria.id, week="normal", slots=NONE),  # changed after the publish
+                FreeHours(user_id=maria.id, week="2026-12-21", slots="-" * 90, note="same"),
+                Schedule(week="2026-12-21", published_at=utc_now())])
+    db.commit()
+    db.add(PostedFree(week="2026-12-21", user_id=maria.id, slots=frozen))
+    db.commit()
+    [c] = manager_client.get("/api/students").json()[0]["changes"]
+    assert c["slots"] == frozen and c["posted"] is True
 
 
 def test_add_without_phone(manager_client):
@@ -342,3 +372,43 @@ def test_restore(manager_client, db, tuesday):
     r = manager_client.post(f"/api/students/{ana}/restore")
     assert r.status_code == 200 and r.json()["removed_on"] is None
     assert login("ana@ttu.edu") == 200  # same password as before
+
+
+# ── texting an invite ─────────────────────────────────────────────────────────
+def test_text_invite_sends_signup_link(manager_client, sent):
+    sid = add(manager_client, name="Maria Lopez", phone="8065550100")
+    assert manager_client.post(f"/api/students/{sid}/text-invite").status_code == 200
+    assert len(sent) == 1
+    phone, body = sent[0]
+    assert phone == "8065550100"
+    assert body.startswith("Hi Maria, you've been added to TTU SA Staffing. Sign up with maria@ttu.edu")
+    assert body.endswith("/signup")
+
+
+def test_text_invite_needs_phone(manager_client, sent):
+    sid = add(manager_client)
+    r = manager_client.post(f"/api/students/{sid}/text-invite")
+    assert (r.status_code, sent) == (409, [])
+    assert "phone" in r.json()["detail"]
+
+
+def test_text_invite_only_for_invited(manager_client, db, sent):
+    make_user(db, "sam@ttu.edu", "sa", password="sam-password-1", phone="8065550101")
+    sid = db.scalar(select(User.id).where(User.email == "sam@ttu.edu"))
+    assert manager_client.post(f"/api/students/{sid}/text-invite").status_code == 409
+    assert sent == []
+
+
+def test_text_invite_refuses_removed(manager_client, sent):
+    sid = add(manager_client, phone="8065550100")
+    manager_client.post(f"/api/students/{sid}/remove", json={})
+    assert manager_client.post(f"/api/students/{sid}/text-invite").status_code == 409
+    assert sent == []
+
+
+def test_sa_cannot_text_invite(client, db, sent):
+    make_user(db, "sam@ttu.edu", "sa", password="sam-password-1", phone="8065550101")
+    client.post("/api/login", json={"email": "sam@ttu.edu", "password": "sam-password-1"})
+    sid = db.scalar(select(User.id).where(User.email == "sam@ttu.edu"))
+    assert client.post(f"/api/students/{sid}/text-invite").status_code == 403
+    assert sent == []

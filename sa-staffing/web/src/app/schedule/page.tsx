@@ -5,14 +5,15 @@ import { Suspense, useMemo, useState, type FormEvent, type ReactNode } from "rea
 import { Shell } from "@/components/shell";
 import { Button, Card, Confirm, ErrorBox, Field, Modal, Pill, useToast } from "@/components/ui";
 import { api, useApi } from "@/lib/api";
-import { clock, hours, PER_DAY, slotLabel, times } from "@/lib/slots";
+import { clock, hours, PER_DAY, slotLabel, stretches, times } from "@/lib/slots";
 import { cn, initials } from "@/lib/utils";
 
 type Rules = { need: number; min_slots: number; max_slots: number; gap_slots: number; cap_slots: number };
 type Student = { id: number; name: string; free: string; hours: number };
 type Alert = { id: number; name: string; first: number; last: number; created_at: string }; // a student dropped a shift
 type View = { week: string; editable: boolean; exists: boolean; published_at: string | null; slots: number[][];
-  students: Student[]; rules: Rules; alerts: Alert[]; texts_on_publish: number };
+  students: Student[]; rules: Rules; alerts: Alert[];
+  texts_on_publish: number; republish: boolean }; // republish: published before, so only students whose shifts changed are texted
 type Helpers = { first: number; last: number; people: { id: number; name: string; first: number; last: number }[] };
 
 const DAY = 864e5;
@@ -74,9 +75,13 @@ function Schedule() {
       setBusy(false);
     }
   };
+  const n = v?.texts_on_publish ?? 0;
+  const who = `${n} ${n === 1 ? "student" : "students"}`;
   const publish = () => setAsk({
     title: "Publish this week?", ok: "Publish",
-    body: `Students will see it, and this texts ${v?.texts_on_publish ?? 0} students that the schedule is posted.`,
+    body: !v?.republish ? `Students will see it, and this texts ${who} that the schedule is posted.`
+      : n ? `Students will see it, and this texts ${who} whose shifts changed.`
+      : "Students will see it. Nobody's shifts changed, so nobody is texted.",
     run: () => act(`/api/schedule/${week}/publish`, "POST", "Published"),
   });
   const dismiss = async (id: number) => {
@@ -148,17 +153,21 @@ function Schedule() {
             <Grid view={shown} need={need} selected={slot} onSelect={setPicked} />
             <Panel view={shown} slot={slot} busy={busy}
               // pin the slot first: once it fills, "the first short slot" would move the panel elsewhere
-              onAdd={(id, notFree) => {
+              onAdd={(s, notFree) => {
                 setPicked(slot);
-                const run = () => act(`/api/schedule/${week}/slots/${slot}/${id}`, "PUT");
-                // adding someone who marked this half hour busy is allowed (Ceasar's call), but asked first so it's never a misclick
-                if (notFree) setAsk({ title: `Add ${notFree}?`, ok: "Add anyway", run,
-                  body: `${notFree} marked ${slotLabel(slot)} as not free. Add them to this half hour anyway?` });
+                const run = () => act(`/api/schedule/${week}/slots/${slot}/${s.id}`, "PUT");
+                // not free or at the hour cap is allowed (Ceasar's call), but asked first so it's never a misclick
+                const capH = shown.rules.cap_slots / 2;
+                const why = [notFree && `${s.name} marked ${slotLabel(slot)} as not free.`,
+                  s.hours >= capH && `${s.name} is already scheduled ${s.hours} h this week (the cap is ${capH} h).`].filter(Boolean);
+                if (why.length) setAsk({ title: `Add ${s.name}?`, ok: "Add anyway", run,
+                  body: `${why.join(" ")} Add them to ${slotLabel(slot)} anyway?` });
                 else run();
               }}
               onRemove={(id) => { setPicked(slot); act(`/api/schedule/${week}/slots/${slot}/${id}`, "DELETE"); }}
               onText={() => { setPicked(slot); setTexting(slot); }} />
           </div>
+          <ByStudent view={shown} />
         </>
       )}
 
@@ -235,8 +244,57 @@ function Row({ n, view, need, selected, onSelect }: { n: number; view: View; nee
   );
 }
 
+/** Each student's week at a glance: red = scheduled, gray = free but not scheduled, white = not free. Read-only. */
+function ByStudent({ view }: { view: View }) {
+  const bar = (a: number, b: number) => ({ left: `${((a % PER_DAY) / PER_DAY) * 100}%`, width: `${((b - a + 1) / PER_DAY) * 100}%` });
+  const students = [...view.students].sort((a, b) => a.name.localeCompare(b.name));
+  return (
+    <Card className="mt-3.5 overflow-x-auto p-3.5">
+      <h2 className="mb-2 text-base font-bold">By student</h2>
+      <div className="grid min-w-[640px] grid-cols-[160px_repeat(5,1fr)] items-center gap-x-[5px] gap-y-1.5">
+        <span />
+        {DAYS.map((d, day) => (
+          <div key={d} className="text-center text-xs font-semibold text-muted">{d} <span className="font-normal">{shortDate(view.week, day)}</span></div>
+        ))}
+        {students.map((s) => {
+          const mine = view.slots.flatMap((people, i) => (people.includes(s.id) ? [i] : []));
+          const on = new Set(mine);
+          const free = [...s.free].flatMap((c, i) => (c === "1" && !on.has(i) ? [i] : []));
+          return [
+            <div key={s.id} className="flex min-w-0 items-baseline gap-1.5 pr-1">
+              <span className="truncate text-sm">{s.name}</span>
+              <span className="flex-none text-xs text-muted">{s.hours} h</span>
+            </div>,
+            ...DAYS.map((d, day) => {
+              const today = (i: number) => Math.floor(i / PER_DAY) === day;
+              return (
+                // faint lines every hour so a bar's time can be read without hovering
+                <div key={`${s.id}-${d}`} className="relative h-6 overflow-hidden rounded-md border border-line bg-white"
+                  style={{ backgroundImage: `repeating-linear-gradient(to right, transparent 0 calc(${200 / PER_DAY}% - 1px), #f0f0f0 calc(${200 / PER_DAY}% - 1px) ${200 / PER_DAY}%)` }}>
+                  {stretches(free.filter(today)).map(([a, b]) => (
+                    <span key={`f${a}`} className="absolute inset-y-0 bg-neutral-200" style={bar(a, b)} />
+                  ))}
+                  {stretches(mine.filter(today)).map(([a, b]) => (
+                    <span key={`s${a}`} title={`${s.name}: ${d} ${times(a, b)}`} className="absolute inset-y-0.5 rounded-sm bg-brand" style={bar(a, b)} />
+                  ))}
+                </div>
+              );
+            }),
+          ];
+        })}
+      </div>
+      <div className="mt-2.5 flex flex-wrap items-center gap-3 text-xs text-muted">
+        <span className="flex items-center gap-1.5"><span className="h-3 w-5 rounded-sm bg-brand" />scheduled</span>
+        <span className="flex items-center gap-1.5"><span className="h-3 w-5 rounded-sm bg-neutral-200" />free, not scheduled</span>
+        <span className="flex items-center gap-1.5"><span className="h-3 w-5 rounded-sm border border-line bg-white" />not free</span>
+        <span>· 8 AM – 5 PM · hover a bar for its times</span>
+      </div>
+    </Card>
+  );
+}
+
 function Panel({ view, slot, busy, onAdd, onRemove, onText }: { view: View; slot: number; busy: boolean;
-  onAdd: (id: number, notFree?: string) => void; onRemove: (id: number) => void; onText: () => void }) {
+  onAdd: (s: Student, notFree: boolean) => void; onRemove: (id: number) => void; onText: () => void }) {
   const need = view.rules.need, capH = view.rules.cap_slots / 2;
   const day = Math.floor(slot / PER_DAY), n = slot % PER_DAY;
   const on = new Set(view.slots[slot]);
@@ -248,7 +306,7 @@ function Panel({ view, slot, busy, onAdd, onRemove, onText }: { view: View; slot
   const count = on.size;
   const capNote = (s: Student) => (s.hours >= capH ? `at ${capH} h` : undefined);
   const add = (s: Student, notFree?: boolean) => edit && (
-    <button onClick={() => onAdd(s.id, notFree ? s.name : undefined)}
+    <button onClick={() => onAdd(s, !!notFree)}
       disabled={busy} aria-label={`Add ${s.name} to ${slotLabel(slot)}`}
       className="rounded-md border-[1.5px] border-brand bg-white px-1.5 py-0.5 text-brand hover:bg-brand-soft"><Plus className="size-3.5" strokeWidth={3} /></button>
   );

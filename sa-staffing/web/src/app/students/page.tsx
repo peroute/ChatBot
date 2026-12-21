@@ -1,13 +1,16 @@
 "use client";
-import { Pencil, Plus, RotateCcw, Search, Send, UserMinus } from "lucide-react";
-import { useState, type FormEvent } from "react";
+import { ChevronRight, MessageSquare, Pencil, Plus, RotateCcw, Search, Send, UserMinus } from "lucide-react";
+import { Fragment, useState, type FormEvent, type ReactNode } from "react";
 import { Shell } from "@/components/shell";
-import { Button, Card, ErrorBox, Field, inputCls, Modal, Pill, useToast } from "@/components/ui";
+import { Button, Card, Confirm, ErrorBox, Field, inputCls, Modal, Pill, useToast } from "@/components/ui";
 import { api, BASE, useApi } from "@/lib/api";
+import { compareToNormal, hours, PER_DAY, stretches, times, type Mark } from "@/lib/slots";
 import { cn, initials, showPhone, weekLabel } from "@/lib/utils";
 
 type Student = { id: number; name: string; email: string; phone: string | null; status: "invited" | "signed_up";
-  changes: { week: string; note: string | null }[]; // weeks that differ from their normal one, from this week on
+  normal: string; // their normal week, 90 half hours ("1" = free); all busy until they set it
+  // weeks that differ from their normal one, from this week on; slots already filled in (a posted week: as frozen at publish)
+  changes: { week: string; note: string | null; slots: string; posted: boolean }[];
   hours_next_week: number | null; // null until next week's schedule is opened
   removed_on: string | null }; // first day they're gone (Texas date); null = active
 type Filter = "all" | Student["status"];
@@ -27,6 +30,7 @@ const addDays = (day: string, n: number) => new Date(Date.parse(`${day}T00:00:00
 const dayLabel = (day: string) =>
   new Date(`${day}T00:00:00Z`).toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" });
 
+// the API texts the same words (students.text_invite): keep them in step
 const inviteText = (s: Student) =>
   `Hi ${s.name.split(/\s+/)[0]}, you've been added to TTU SA Staffing. Sign up with ${s.email} to set the hours you're free: ${window.location.origin}${BASE}/signup`;
 
@@ -46,6 +50,8 @@ function Students() {
   const [form, setForm] = useState<Form | null>(null);
   const [copyBox, setCopyBox] = useState<string | null>(null); // shown when the browser blocks the clipboard
   const [removing, setRemoving] = useState<Student | null>(null);
+  const [texting, setTexting] = useState<Student | null>(null); // whose "Send text" confirm is open
+  const [open, setOpen] = useState<number | null>(null); // the student whose free hours are shown under their row
 
   const today = texasToday();
   const gone = (students ?? []).filter((s) => s.removed_on && s.removed_on <= today);
@@ -72,6 +78,15 @@ function Students() {
       toast("Invite copied");
     } catch {
       setCopyBox(text);
+    }
+  };
+
+  const textInvite = async (s: Student) => {
+    try {
+      await api(`/api/students/${s.id}/text-invite`, { method: "POST" });
+      toast(`Invite texted to ${s.name}`);
+    } catch (e) {
+      toast((e as Error).message);
     }
   };
 
@@ -114,10 +129,22 @@ function Students() {
               </tr>
             </thead>
             <tbody>
-              {shown.map((s) => (
-                <tr key={s.id} className="border-b border-line last:border-0">
+              {shown.map((s) => {
+                const canOpen = s.status === "signed_up"; // invited students have no free hours yet
+                const isOpen = canOpen && open === s.id;
+                const toggle = () => setOpen(isOpen ? null : s.id);
+                return (
+                <Fragment key={s.id}>
+                <tr onClick={canOpen ? toggle : undefined}
+                  className={cn("border-b border-line last:border-0", canOpen && "cursor-pointer hover:bg-[#fafafa]", isOpen && "border-transparent bg-[#fff5f5] hover:bg-[#fff5f5]")}>
                   <td className="px-4 py-3">
                     <div className="flex items-center gap-3">
+                      {canOpen
+                        ? <button onClick={(e) => { e.stopPropagation(); toggle(); }} aria-expanded={isOpen} aria-label={`When ${s.name} is free`}
+                            className="-ml-1.5 flex-none rounded p-0.5 text-neutral-400 hover:text-brand">
+                            <ChevronRight className={cn("size-4 transition-transform", isOpen && "rotate-90 text-brand")} />
+                          </button>
+                        : <span className="w-[22px] flex-none" />}
                       <span className={cn("flex size-8 shrink-0 items-center justify-center rounded-full text-[11px] font-bold text-white",
                         s.status === "signed_up" ? "bg-brand" : "bg-neutral-700")}>{initials(s.name)}</span>
                       <div className="min-w-0">
@@ -137,8 +164,17 @@ function Students() {
                   </td>
                   <td className="px-4 py-3 text-right tabular-nums">{s.hours_next_week ?? ""}</td>
                   <td className="px-4 py-3">
-                    <div className="flex justify-end gap-2">
+                    {/* the row opens on click: its buttons must not */}
+                    <div className="flex justify-end gap-2" onClick={(e) => e.stopPropagation()}>
                       {s.status === "invited" && <Button variant="ghost" className="h-8 px-2.5 text-xs" onClick={() => copyInvite(s)}><Send className="size-3.5" />Copy invite</Button>}
+                      {s.status === "invited" && !s.removed_on && (
+                        // the tooltip sits on a wrapper: a disabled button gets no hover in some browsers
+                        <span title={s.phone ? undefined : "Add a student number to send SMS"}>
+                          <Button variant="ghost" className="h-8 px-2.5 text-xs" disabled={!s.phone} onClick={() => setTexting(s)}>
+                            <MessageSquare className="size-3.5" />Send text
+                          </Button>
+                        </span>
+                      )}
                       <Button className="h-8 px-2.5 text-xs" onClick={() => setForm({ id: s.id, name: s.name, email: s.email, phone: s.phone ?? "" })}>
                         <Pencil className="size-3.5" />Edit
                       </Button>
@@ -148,7 +184,14 @@ function Students() {
                     </div>
                   </td>
                 </tr>
-              ))}
+                {isOpen && (
+                  <tr className="border-b border-line bg-[#fff5f5]">
+                    <td colSpan={6} className="px-4 pb-5 pt-1 sm:pl-14"><FreeStrips s={s} /></td>
+                  </tr>
+                )}
+                </Fragment>
+                );
+              })}
               {shown.length === 0 && (
                 <tr><td colSpan={6} className="px-4 py-10 text-center text-sm text-muted">
                   {!students.length ? "No students yet. Add one to send them an invite." : "No students match."}
@@ -178,6 +221,13 @@ function Students() {
 
       {removing && <RemoveBox s={removing} today={today} onClose={() => setRemoving(null)}
         onDone={(msg) => { setRemoving(null); reload(); toast(msg); }} />}
+
+      {texting && (
+        <Confirm title={`Text ${texting.name}?`} ok="Send text" onOk={() => textInvite(texting)} onClose={() => setTexting(null)}>
+          <p className="mb-2">You will send this text to {texting.name} at {showPhone(texting.phone ?? "")}:</p>
+          <p className="rounded-lg bg-subtle p-3 text-ink">{inviteText(texting)}</p>
+        </Confirm>
+      )}
 
       {form && <StudentForm form={form} onClose={() => setForm(null)} onSaved={(msg) => { setForm(null); reload(); toast(msg); }} />}
 
@@ -284,5 +334,54 @@ function RemoveBox({ s, today, onClose, onDone }: { s: Student; today: string; o
         </div>
       </form>
     </Modal>
+  );
+}
+
+const DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri"];
+const MARKS: { mark: Exclude<Mark, null>; cls: string; label: string }[] = [
+  { mark: "free", cls: "bg-brand", label: "free" },
+  { mark: "lost", cls: "border-[1.5px] border-dashed border-brand", label: "free normally, not that week" },
+  { mark: "extra", cls: "bg-[#ff7a7a]", label: "extra free that week" },
+];
+const POSTED_TIP = "Hours as they were when this week was published, the same ones the Schedule page uses.";
+
+/** One student's normal week and different weeks, one line each, bars per day. Read only: only the student changes them. */
+function FreeStrips({ s }: { s: Student }) {
+  const bar = (a: number, b: number) => ({ left: `${((a % PER_DAY) / PER_DAY) * 100}%`, width: `${((b - a + 1) / PER_DAY) * 100}%` });
+  const line = (key: string, label: ReactNode, sub: string, slots: string) => {
+    const marks = compareToNormal(slots, s.normal);
+    return [
+      <div key={`${key}-l`} className="min-w-0 pr-2 text-sm font-semibold">{label}<span className="block truncate text-xs font-normal text-muted">{sub}</span></div>,
+      ...DAYS.map((d, day) => (
+        // same box as By student on the Schedule page, faint line every hour
+        <div key={`${key}-${d}`} className="relative h-6 overflow-hidden rounded-md border border-line bg-white"
+          style={{ backgroundImage: `repeating-linear-gradient(to right, transparent 0 calc(${200 / PER_DAY}% - 1px), #f0f0f0 calc(${200 / PER_DAY}% - 1px) ${200 / PER_DAY}%)` }}>
+          {MARKS.flatMap(({ mark, cls }) =>
+            stretches(marks.flatMap((m, i) => (m === mark && Math.floor(i / PER_DAY) === day ? [i] : []))).map(([a, b]) => (
+              <span key={`${mark}${a}`} title={`${d} ${times(a, b)}`} className={cn("absolute inset-y-0.5 rounded-sm", cls)} style={bar(a, b)} />
+            )))}
+        </div>
+      )),
+      <div key={`${key}-h`} className="text-right text-xs text-muted tabular-nums">{hours(slots)} h</div>,
+    ];
+  };
+  return (
+    <div className="overflow-x-auto">
+      <div className="grid min-w-[640px] grid-cols-[170px_repeat(5,1fr)_60px] items-center gap-x-1.5 gap-y-1">
+        <span />
+        {DAYS.map((d) => <div key={d} className="text-center text-xs font-semibold text-muted">{d}</div>)}
+        <div className="text-right text-xs font-semibold text-muted">free</div>
+        {line("normal", "Normal week", "every week", s.normal)}
+        {s.changes.length > 0 && <div className="col-span-full my-1 border-t border-line" />}
+        {s.changes.flatMap((c) => line(c.week,
+          <>{weekLabel(c.week)}{c.posted && <span title={POSTED_TIP} className="ml-1.5 cursor-help"><Pill tone="ok">Posted</Pill></span>}</>,
+          c.note ?? "no note", c.slots))}
+      </div>
+      <div className="mt-2.5 flex flex-wrap items-center gap-3 text-xs text-muted">
+        {MARKS.map(({ mark, cls, label }) => <span key={mark} className="flex items-center gap-1.5"><span className={cn("h-3 w-5 rounded-sm", cls)} />{label}</span>)}
+        <span className="flex items-center gap-1.5"><span className="h-3 w-5 rounded-sm border border-line bg-white" />not free</span>
+        <span>· 8 AM – 5 PM · hover a bar for its times</span>
+      </div>
+    </div>
   );
 }
