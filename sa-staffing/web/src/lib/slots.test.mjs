@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { clock, hours, markBox, missingHours, SAME, slotLabel, stretches, times, centralNow, elapsed, weekMarks, withNormal } from "./slots.ts";
+import { clock, compareToNormal, hours, markBox, missingHours, SAME, slotLabel, stretches, times, centralNow, elapsed, weekMarks, withNormal } from "./slots.ts";
 
 const BUSY = "0".repeat(90);
 const on = (s) => [...s].flatMap((c, i) => (c === "1" ? [i] : []));
@@ -94,4 +94,8 @@ test("stretches merge neighbours and split at gaps", () => {
 
 test("a stretch never runs from one day into the next", () => {
   assert.deepEqual(stretches([16, 17, 18, 19]), [[16, 17], [18, 19]]); // Mon 4:00–5:00, Tue 8:00–9:00
+});
+
+test("compareToNormal marks each slot against the normal week", () => {
+  assert.deepEqual(compareToNormal("1100", "1010"), ["free", "extra", "lost", null]);
 });

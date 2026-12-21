@@ -58,7 +58,12 @@ export function stretches(on: Iterable<number>): [number, number][] {
   return out;
 }
 
-export type Now = { date: string; minutes: number }; // a moment in Texas: "2026-12-16" and minutes since midnight
+/** How a week's slot compares to the normal week: free in both, free only this week (extra), free only normally (lost), or neither. */
+export type Mark = "free" | "extra" | "lost" | null;
+export const compareToNormal = (slots: string, normal: string): Mark[] =>
+  [...slots].map((c, i) => (c === "1" ? (normal[i] === "1" ? "free" : "extra") : normal[i] === "1" ? "lost" : null));
+
+export type Now ={ date: string; minutes: number }; // a moment in Texas: "2026-12-16" and minutes since midnight
 
 /** The moment `d` in Texas, whatever the browser's time zone. */
 export function centralNow(d = new Date()): Now {
