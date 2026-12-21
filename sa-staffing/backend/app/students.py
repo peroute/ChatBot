@@ -11,7 +11,7 @@ from sqlalchemy import delete, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from . import free, models, settings, shifts, texts
+from . import free, models, schedule, settings, shifts, texts
 from .db import get_db
 from .draft import PER_DAY
 from .models import FreeHours, LoginSession, Schedule, Shift, User
@@ -65,16 +65,25 @@ def student(db: Session, student_id: int) -> User:
 
 @router.get("")
 def list_students(db: Session = Depends(get_db)):
-    """Every student, with the weeks from this one on that differ from their normal week,
-    and their hours in next week's schedule (None until that week is opened)."""
+    """Every student, with their normal week, the weeks from this one on that differ from it (with their hours),
+    and their hours in next week's schedule (None until that week is opened).
+    A posted week's hours are the frozen ones the Schedule page uses, so the two pages never disagree."""
+    normals = dict(db.execute(select(FreeHours.user_id, FreeHours.slots).where(FreeHours.week == free.NORMAL)).all())
+    busy = "0" * free.SLOTS
+    posted = set(free.posted_weeks(db))
+    frozen: dict[str, dict[int, str]] = {}  # posted week -> everyone's hours, worked out once per week
     changes = defaultdict(list)  # by student, from one query instead of one per student
     for f in db.scalars(select(FreeHours).where(FreeHours.week != free.NORMAL, FreeHours.week >= free.this_monday().isoformat())
                         .order_by(FreeHours.week)):
-        changes[f.user_id].append({"week": f.week, "note": f.note})
+        if f.week in posted:
+            slots = frozen.setdefault(f.week, schedule.free_for_week(db, f.week))[f.user_id]
+        else:
+            slots = free.with_normal(f.slots, normals.get(f.user_id, busy))
+        changes[f.user_id].append({"week": f.week, "note": f.note, "slots": slots, "posted": f.week in posted})
     nxt = (free.this_monday() + timedelta(days=7)).isoformat()
     slots = dict(db.execute(select(Shift.user_id, func.count()).where(Shift.week == nxt).group_by(Shift.user_id)).all())
     opened = db.get(Schedule, nxt) is not None
-    return [as_json(u) | {"changes": changes[u.id], "hours_next_week": slots.get(u.id, 0) / 2 if opened else None}
+    return [as_json(u) | {"normal": normals.get(u.id, busy), "changes": changes[u.id], "hours_next_week": slots.get(u.id, 0) / 2 if opened else None}
             for u in db.scalars(select(User).where(User.role == "sa").order_by(User.name))]
 
 
