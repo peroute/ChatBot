@@ -287,6 +287,8 @@ def unpublish(week: str, db: Session = Depends(get_db)):
     """Back to a draft Ceasar can edit or redraft; students stop seeing it until he publishes again.
     Saves the shifts as students saw them, so the next publish texts only who changed."""
     week, s = open_week(db, week)
+    if not s.published_at:  # a stale tab: saving now would record Ceasar's edits as what students saw
+        raise HTTPException(409, "Not published")
     db.execute(delete(PostedShift).where(PostedShift.week == week))
     db.add_all(PostedShift(week=week, slot=sh.slot, user_id=sh.user_id)
                for sh in db.scalars(select(Shift).where(Shift.week == week)))

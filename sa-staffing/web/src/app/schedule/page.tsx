@@ -12,7 +12,8 @@ type Rules = { need: number; min_slots: number; max_slots: number; gap_slots: nu
 type Student = { id: number; name: string; free: string; hours: number };
 type Alert = { id: number; name: string; first: number; last: number; created_at: string }; // a student dropped a shift
 type View = { week: string; editable: boolean; exists: boolean; published_at: string | null; slots: number[][];
-  students: Student[]; rules: Rules; alerts: Alert[]; texts_on_publish: number };
+  students: Student[]; rules: Rules; alerts: Alert[];
+  texts_on_publish: number; republish: boolean }; // republish: published before, so only students whose shifts changed are texted
 type Helpers = { first: number; last: number; people: { id: number; name: string; first: number; last: number }[] };
 
 const DAY = 864e5;
@@ -74,9 +75,13 @@ function Schedule() {
       setBusy(false);
     }
   };
+  const n = v?.texts_on_publish ?? 0;
+  const who = `${n} ${n === 1 ? "student" : "students"}`;
   const publish = () => setAsk({
     title: "Publish this week?", ok: "Publish",
-    body: `Students will see it, and this texts ${v?.texts_on_publish ?? 0} students that the schedule is posted.`,
+    body: !v?.republish ? `Students will see it, and this texts ${who} that the schedule is posted.`
+      : n ? `Students will see it, and this texts ${who} whose shifts changed.`
+      : "Students will see it. Nobody's shifts changed, so nobody is texted.",
     run: () => act(`/api/schedule/${week}/publish`, "POST", "Published"),
   });
   const dismiss = async (id: number) => {

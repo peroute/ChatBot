@@ -277,6 +277,16 @@ def test_republish_texts_student_taken_off(sched_client, db, sent):
     assert sent == [("8065550101", CHANGED)]
 
 
+def test_unpublish_twice_keeps_what_students_saw(sched_client, db, sent):
+    ana = signed_up(db, "ana", "8065550101")
+    publish_then_unpublish(sched_client, sent)
+    sched_client.delete(f"/api/schedule/{NEXT}/slots/{slots_of(db, ana)[0]}/{ana}")
+    r = sched_client.post(f"/api/schedule/{NEXT}/unpublish")  # a stale tab: must not save the edit as "what they saw"
+    assert r.status_code == 409 and r.json()["detail"] == "Not published"
+    sched_client.post(f"/api/schedule/{NEXT}/publish")
+    assert sent == [("8065550101", CHANGED)]
+
+
 def test_republish_ignores_pickups_while_published(sched_client, db, sent):
     ana = signed_up(db, "ana", "8065550101")
     sched_client.get(f"/api/schedule/{NEXT}")
