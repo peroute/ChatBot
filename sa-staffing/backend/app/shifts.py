@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 
 from . import free, models, schedule, settings, texts
 from .db import get_db
-from .draft import PER_DAY
+from .draft import PER_DAY, Rules
 from .free import CENTRAL, require_sa
 from .models import Alert, Schedule, Shift, User, active_on
 
@@ -46,24 +46,36 @@ def touching(a: int, b: int, mine: set[int]) -> tuple[int, int]:
     return before, after
 
 
-def stretches(open_slots: set[int], free: str, mine: set[int], cap_slots: int, max_slots: int,
-              started: Callable[[int], bool], min_slots: int = 1) -> list[tuple[int, int]]:
-    """The stretches a student can pick up: open slots they're free for, not on, not started.
-    Trimmed so the week stays within cap_slots and a shift joined with their own stays within max_slots;
-    dropped if the shift they'd end up with is shorter than min_slots."""
-    candidates = {s for s in open_slots if free[s] == "1" and s not in mine and not started(s)}
-    room = cap_slots - len(mine)
-    out = []
-    for a, end in runs(candidates):
-        before, after = touching(a, end, mine)
-        b = end
-        if before + (b - a + 1) + after > max_slots:  # cut the end, so it no longer joins the shift after it
-            b = min(b - 1, a + max_slots - before - 1)
-        b = min(b, a + room - 1)
-        if b >= a and before + (b - a + 1) + (after if b == end else 0) >= min_slots:
-            out.append((a, b))
-            room -= b - a + 1
-    return out
+def stretches(open_slots: set[int], free: str, mine: set[int], started: Callable[[int], bool]) -> list[tuple[int, int]]:
+    """The open time a student could work: open slots they're free for, not on, not started. The limits come later, in problem()."""
+    return runs(s for s in open_slots if free[s] == "1" and s not in mine and not started(s))
+
+
+def problem(a: int, b: int, mine: set[int], rules: Rules) -> str | None:
+    """Why a student already on `mine` can't also take a..b, or None if they can.
+    Their own slots right before or after count as the same shift."""
+    before, after = touching(a, b, mine)
+    n = b - a + 1
+    if len(mine) + n > rules.cap_slots:
+        return f"This would put you over {rules.cap_slots / 2:g} h this week"
+    if before + n + after > rules.max_slots:
+        return f"Too long: shifts can be at most {rules.max_slots / 2:g} h in a row"
+    if before + n + after < rules.min_slots:
+        return f"Too short: shifts must be at least {rules.min_slots / 2:g} h"
+    return None
+
+
+def overlap(part: tuple[int, int], want: tuple[int, int]) -> int:
+    """How many slots of `want` the part covers."""
+    return max(0, min(part[1], want[1]) - max(part[0], want[0]) + 1)
+
+
+def best_part(found: list[tuple[int, int]], mine: set[int], rules: Rules, want: tuple[int, int]) -> tuple[int, int] | None:
+    """The part of these stretches a student may take that covers the most of `want`, or None.
+    Ties: the shortest (nothing beyond what's wanted), then the earliest."""
+    parts = [(x, y) for a, b in found for x in range(a, b + 1) for y in range(x, b + 1)
+             if overlap((x, y), want) and not problem(x, y, mine, rules)]
+    return max(parts, key=lambda p: (overlap(p, want), p[0] - p[1]), default=None)
 
 
 # ── with the database ─────────────────────────────────────────────────────────
@@ -80,24 +92,24 @@ def week_slots(db: Session, week: str) -> list[list[int]]:
     return slots
 
 
-def my_stretches(db: Session, week: str, user_id: int, slots: list[list[int]] | None = None,
-                 free_time: str | None = None) -> list[tuple[int, int]]:
-    """The open stretches this student can pick up in the week. None when Ceasar has turned pick-ups off.
+def my_open(db: Session, week: str, user_id: int, slots: list[list[int]] | None = None,
+            free_time: str | None = None) -> tuple[list[tuple[int, int]], set[int], Rules]:
+    """The open stretches this student could take part of (none when Ceasar has turned pick-ups off), the slots they're on,
+    and the rules: what problem() and best_part() need.
     Anyone can pick up, free or not, until their last day; pass free_time to keep only what they said they're free for
     (who gets texted)."""
+    slots = slots or week_slots(db, week)
+    mine = {i for i, people in enumerate(slots) if user_id in people}
+    rules = schedule.current_rules(db)
     if not settings.current_settings(db).allow_pickups:
-        return []
+        return [], mine, rules
     if free_time is None:
         free_time = schedule.cut("1" * free.SLOTS, week, db.get(User, user_id).removed_on)
-    slots = slots or week_slots(db, week)
-    rules = schedule.current_rules(db)
     short = {i for i, people in enumerate(slots) if len(people) < rules.need}
     for a in db.scalars(select(Alert).where(Alert.week == week, Alert.user_id == user_id)):
         short -= set(range(a.first_slot, a.last_slot + 1))  # never offer a student the shift they just dropped
-    mine = {i for i, people in enumerate(slots) if user_id in people}
     t = now()
-    return stretches(short, free_time, mine, rules.cap_slots, rules.max_slots,
-                     lambda s: slot_start(week, s) <= t, rules.min_slots)
+    return stretches(short, free_time, mine, lambda s: slot_start(week, s) <= t), mine, rules
 
 
 def check_range(first: int, last: int) -> None:
@@ -130,14 +142,14 @@ def textable(u: User | None) -> bool:
 
 
 def helpers(db: Session, week: str, first: int, last: int, exclude: int) -> list[tuple[User, tuple[int, int]]]:
-    """Signed-up students (not `exclude`, not removed) free for part of first..last, each with the stretch they could take."""
+    """Signed-up students (not `exclude`, not removed) free for part of first..last, each with the part they could take."""
     slots = week_slots(db, week)
     free_time = schedule.free_for_week(db, week)
     out = []
     for u in db.scalars(select(User).where(User.role == "sa", User.id != exclude, active_on(models.today()))
                         .order_by(User.name, User.id)):
         if textable(u):
-            hit = next(((a, b) for a, b in my_stretches(db, week, u.id, slots, free_time[u.id]) if a <= last and b >= first), None)
+            hit = best_part(*my_open(db, week, u.id, slots, free_time[u.id]), want=(first, last))
             if hit:
                 out.append((u, hit))
     return out
@@ -167,7 +179,9 @@ def view(db: Session, user: User) -> dict:
             slots = week_slots(db, week)
             w["shifts"] = [{"first": a, "last": b, "can_drop": can_drop(week, a, notice)}
                            for a, b in runs(i for i, people in enumerate(slots) if user.id in people)]
-            w["open"] = [{"first": a, "last": b} for a, b in my_stretches(db, week, user.id, slots)]
+            found, mine, rules = my_open(db, week, user.id, slots)
+            # "best" fills in the page's From and To; a stretch they can't take any part of isn't shown
+            w["open"] = [{"first": r[0], "last": r[1], "best": best} for r in found if (best := best_part([r], mine, rules, want=r))]
         weeks.append(w)
     return {"weeks": weeks, "notice_hours": notice}
 
@@ -189,13 +203,13 @@ def pickup(week: str, b: PickupIn, user: User = Depends(require_sa), db: Session
     if not settings.current_settings(db).allow_pickups:
         raise HTTPException(409, "Pick-ups are turned off")
     lock_week(db, week)
-    slots = week_slots(db, week)
-    if not any(a <= b.first <= b.last <= z for a, z in my_stretches(db, week, user.id, slots)):
+    if slot_start(week, b.first) <= now():
+        raise HTTPException(409, "That time has already started")
+    found, mine, rules = my_open(db, week, user.id)
+    if not any(a <= b.first and b.last <= z for a, z in found):
         raise HTTPException(409, "Already covered")
-    # part of a stretch can still be too short on its own, so check the shift they'd end up with
-    before, after = touching(b.first, b.last, {i for i, people in enumerate(slots) if user.id in people})
-    if before + (b.last - b.first + 1) + after < schedule.current_rules(db).min_slots:
-        raise HTTPException(409, "Too short to pick up")
+    if why := problem(b.first, b.last, mine, rules):
+        raise HTTPException(409, why)
     db.add_all(Shift(week=week, slot=s, user_id=user.id) for s in range(b.first, b.last + 1))
     db.commit()
     return view(db, user)

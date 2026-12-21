@@ -10,7 +10,8 @@ from sqlalchemy import select
 from app.free import CENTRAL
 from app import models
 from app.models import FreeHours, Schedule, Shift, now as utc_now
-from app.shifts import runs, slot_start, stretches
+from app.draft import Rules
+from app.shifts import best_part, problem, runs, slot_start, stretches
 from tests.conftest import make_user, needs_db
 
 ALL = "1" * 90
@@ -27,50 +28,54 @@ def test_slot_start():
 
 
 def test_stretches_basic():
-    assert stretches({2, 3, 4, 20}, ALL, set(), 40, 12, never) == [(2, 4), (20, 20)]
+    assert stretches({2, 3, 4, 20}, ALL, set(), never) == [(2, 4), (20, 20)]
 
 
 def test_stretches_not_free_or_mine():
     free = "1" * 3 + "0" + "1" * 86  # not free for slot 3
-    assert stretches({1, 2, 3, 4, 5}, free, {5}, 40, 12, never) == [(1, 2), (4, 4)]
+    assert stretches({1, 2, 3, 4, 5}, free, {5}, never) == [(1, 2), (4, 4)]
 
 
 def test_stretches_started_skipped():
-    assert stretches({0, 1, 2, 3}, ALL, set(), 40, 12, lambda s: s < 2) == [(2, 3)]
+    assert stretches({0, 1, 2, 3}, ALL, set(), lambda s: s < 2) == [(2, 3)]
 
 
-def test_stretches_cap_trims():
-    mine = set(range(18, 18 + 12)) | set(range(36, 36 + 12)) | set(range(54, 54 + 12)) | {72, 73}  # 38 slots
-    assert stretches(set(range(4, 10)), ALL, mine, 40, 12, never) == [(4, 5)]
+RULES = Rules()  # 2 to 6 h a shift, 20 h a week
+H36 = set(range(18, 30)) | set(range(36, 48)) | set(range(54, 66))  # 6 h on Tue, Wed and Thu
 
 
-def test_stretches_max_joins():
-    own = set(range(6))
-    assert stretches(set(range(6, 12)), ALL, own, 40, 12, never) == [(6, 11)]
-    assert stretches(set(range(6, 14)), ALL, own, 40, 12, never) == [(6, 11)]
+@pytest.mark.parametrize("a, b, mine, why", [
+    (12, 17, set(), None),  # Mon 2:00-5:00
+    (0, 3, H36, None),  # exactly 20 h
+    (0, 4, H36, "This would put you over 20 h this week"),
+    (0, 11, set(), None),  # exactly 6 h
+    (0, 12, set(), "Too long: shifts can be at most 6 h in a row"),
+    (6, 12, set(range(6)), "Too long: shifts can be at most 6 h in a row"),  # with the 3 h right before it
+    (4, 9, set(range(4)) | set(range(10, 14)), "Too long: shifts can be at most 6 h in a row"),  # joins both sides
+    (3, 5, set(), "Too short: shifts must be at least 2 h"),
+    (8, 8, set(range(4, 8)), None),  # 30 minutes more on their own 2 h
+    (18, 18, set(range(14, 18)), "Too short: shifts must be at least 2 h"),  # Tue 8:00 doesn't join Monday's shift
+])
+def test_problem(a, b, mine, why):
+    assert problem(a, b, mine, RULES) == why
 
 
-def test_stretches_max_both_sides():
-    own = set(range(4)) | set(range(10, 14))
-    assert stretches(set(range(4, 10)), ALL, own, 40, 12, never) == [(4, 8)]
+def test_best_part_is_the_longest_allowed():
+    assert best_part([(0, 17)], set(), RULES, (0, 17)) == (0, 11)
+    assert best_part([(0, 17)], H36, RULES, (0, 17)) == (0, 3)  # 2 h left this week
+    assert best_part([(4, 9)], set(range(4)) | set(range(10, 14)), RULES, (4, 9)) == (4, 8)  # stops before the next shift
 
 
-
-def test_stretches_min_drops_lone_slot():
-    assert stretches({20}, ALL, set(), 40, 12, never, min_slots=4) == []
-
-
-def test_stretches_min_counts_own_shift():
-    own = set(range(4, 8))  # 10:00-12:00
-    assert stretches({8}, ALL, own, 40, 12, never, min_slots=4) == [(8, 8)]  # 12:00-12:30 makes it 2.5 h
+def test_best_part_none():
+    assert best_part([(20, 20)], set(), RULES, (20, 20)) is None  # a lone half hour
+    assert best_part([(0, 17)], H36 | {72, 73}, RULES, (0, 17)) is None  # 1 h left, the shortest shift is 2 h
 
 
-def test_stretches_min_one_keeps_all():
-    assert stretches({20, 40, 41}, ALL, set(), 40, 12, never, min_slots=1) == [(20, 20), (40, 41)]
-
-
-def test_stretches_cap_trim_below_min_dropped():
-    assert stretches(set(range(20, 26)), ALL, set(range(37)), 40, 12, never, min_slots=4) == []  # room 3 < 4
+def test_best_part_covers_the_hours_wanted():
+    assert best_part([(0, 17)], set(), RULES, (14, 17)) == (14, 17)  # not the earliest 6 h, which would miss them
+    assert best_part([(0, 17)], set(), RULES, (10, 11)) == (8, 11)  # 1 h wanted: the shortest shift around it
+    assert best_part([(0, 5), (8, 17)], set(), RULES, (4, 13)) == (8, 13)  # the stretch covering most of it
+    assert best_part([(0, 5)], set(), RULES, (8, 11)) is None
 
 
 # ── with the database ─────────────────────────────────────────────────────────
@@ -107,6 +112,11 @@ def put_on(db, week: str, uid: int, slots) -> None:
     db.commit()
 
 
+def spans(w: dict) -> list[tuple[int, int]]:
+    """The open stretches of one week in the answer."""
+    return [(o["first"], o["last"]) for o in w["open"]]
+
+
 @needs_db
 def test_my_shifts(db, week):
     ana, c = sa(db, "ana")
@@ -131,9 +141,9 @@ def test_open_shows_everyone_not_on_it(db, week):
     dee, dee_c = sa(db, "dee")
     db.execute(Shift.__table__.delete().where(Shift.week == THIS, Shift.slot == 2, Shift.user_id == week[1]))
     put_on(db, THIS, dee, [2])  # slot 2 stays short, but Dee is already on it
-    assert bo.get("/api/shifts").json()["weeks"][0]["open"] == [{"first": 2, "last": 7}]
-    assert cy.get("/api/shifts").json()["weeks"][0]["open"] == [{"first": 2, "last": 7}]  # not free then, can still pick up
-    assert dee_c.get("/api/shifts").json()["weeks"][0]["open"] == [{"first": 3, "last": 7}]
+    assert spans(bo.get("/api/shifts").json()["weeks"][0]) == [(2, 7)]
+    assert spans(cy.get("/api/shifts").json()["weeks"][0]) == [(2, 7)]  # not free then, can still pick up
+    assert spans(dee_c.get("/api/shifts").json()["weeks"][0]) == [(3, 7)]
 
 
 @needs_db
@@ -152,7 +162,7 @@ def test_pickup_partial_ok(db, week):
     _, c = sa(db, "ana")
     r = c.post(f"/api/shifts/{THIS}/pickup", json={"first": 2, "last": 5})  # 2 h of the 3 h gap
     assert r.status_code == 200
-    assert r.json()["weeks"][0]["open"] == [{"first": 6, "last": 7}]  # joins her new shift, so long enough
+    assert spans(r.json()["weeks"][0]) == [(6, 7)]  # joins her new shift, so long enough
 
 
 @needs_db
@@ -168,14 +178,14 @@ def test_pickup_race_one_wins(db, week, monkeypatch):
     from app import shifts
 
     put_on(db, THIS, week[0], GAP[4:])  # only slots 2-5 (Mon 9:00-11:00) are short now
-    check = shifts.my_stretches
+    check = shifts.my_open
 
     def slow_check(*a, **k):  # holds the check open, so without the lock both taps would see the spot as free
         out = check(*a, **k)
         time.sleep(0.3)
         return out
 
-    monkeypatch.setattr(shifts, "my_stretches", slow_check)
+    monkeypatch.setattr(shifts, "my_open", slow_check)
     clients = [sa(db, "ana")[1], sa(db, "bo")[1]]
     start, codes = threading.Barrier(2), []
 
@@ -232,14 +242,66 @@ def test_too_short_pickup(db, week):
     _, c = sa(db, "maria")
     assert c.get("/api/shifts").json()["weeks"][0]["open"] == []
     r = c.post(f"/api/shifts/{THIS}/pickup", json={"first": 2, "last": 2})
-    assert r.status_code == 409 and r.json()["detail"] == "Already covered"
+    assert r.status_code == 409 and r.json()["detail"] == "Too short: shifts must be at least 2 h"
 
 
 @needs_db
 def test_partial_pickup_too_short(db, week):
     _, c = sa(db, "maria")  # open 2-7; taking 3-4 alone would be a 1-hour shift, under the 2-hour minimum
     r = c.post(f"/api/shifts/{THIS}/pickup", json={"first": 3, "last": 4})
-    assert r.status_code == 409 and r.json()["detail"] == "Too short to pick up"
+    assert r.status_code == 409 and r.json()["detail"] == "Too short: shifts must be at least 2 h"
+
+
+@pytest.fixture()
+def empty_week(db, week):
+    """This week with nobody on it: every slot is open."""
+    db.execute(Shift.__table__.delete())
+    db.commit()
+
+
+@needs_db
+def test_open_shows_every_day_in_full(db, empty_week):
+    _, c = sa(db, "ana")
+    assert c.get("/api/shifts").json()["weeks"][0]["open"] == [
+        {"first": d * 18, "last": d * 18 + 17, "best": [d * 18, d * 18 + 11]} for d in range(5)]
+
+
+@needs_db
+@pytest.mark.parametrize("first, last", [(12, 17), (72, 75)])  # Mon 2:00-5:00, Fri 8:00-10:00
+def test_pickup_any_part(db, empty_week, first, last):
+    _, c = sa(db, "ana")
+    r = c.post(f"/api/shifts/{THIS}/pickup", json={"first": first, "last": last})
+    assert r.status_code == 200
+    assert r.json()["weeks"][0]["shifts"] == [{"first": first, "last": last, "can_drop": True}]
+
+
+@needs_db
+def test_pickup_over_cap(db, empty_week):
+    ana, c = sa(db, "ana")
+    put_on(db, THIS, ana, H36)
+    r = c.post(f"/api/shifts/{THIS}/pickup", json={"first": 0, "last": 4})
+    assert r.status_code == 409 and r.json()["detail"] == "This would put you over 20 h this week"
+    assert c.post(f"/api/shifts/{THIS}/pickup", json={"first": 0, "last": 3}).status_code == 200
+    assert c.get("/api/shifts").json()["weeks"][0]["open"] == []  # at the cap: nothing left to offer
+
+
+@needs_db
+def test_pickup_started(db, empty_week, monkeypatch):
+    monkeypatch.setattr("app.shifts.now", lambda: datetime(2026, 12, 14, 9, 10, tzinfo=CENTRAL))
+    _, c = sa(db, "ana")
+    r = c.post(f"/api/shifts/{THIS}/pickup", json={"first": 2, "last": 7})
+    assert r.status_code == 409 and r.json()["detail"] == "That time has already started"
+
+
+@needs_db
+def test_helpers_get_the_hours_needed(db, empty_week):
+    """The whole day is short, but Ceasar asks about Mon 3:00-5:00: the text must be about those hours."""
+    from app.shifts import helpers
+
+    bo, _ = sa(db, "bo")
+    db.get(models.User, bo).phone = "8065550111"
+    db.commit()
+    assert [part for _, part in helpers(db, THIS, 14, 17, exclude=0)] == [(14, 17)]
 
 
 # ── can't make it ─────────────────────────────────────────────────────────────
@@ -278,7 +340,7 @@ def test_drop(db, week, sent, ceasar):
     assert (a.week, a.user_id, a.first_slot, a.last_slot, a.dismissed_at) == (THIS, ana, 2, 7, None)
     assert sent == [("8065550100", "Ana Ruiz can't make Mon Dec 14, 9:00–12:00. Open the schedule: http://localhost:3020/schedule?week=2026-12-14")]
     _, bo = sa(db, "bo")
-    assert bo.get("/api/shifts").json()["weeks"][0]["open"] == [{"first": 2, "last": 7}]
+    assert spans(bo.get("/api/shifts").json()["weeks"][0]) == [(2, 7)]
 
 
 @needs_db
