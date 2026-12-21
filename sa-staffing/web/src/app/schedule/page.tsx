@@ -5,7 +5,7 @@ import { Suspense, useMemo, useState, type FormEvent, type ReactNode } from "rea
 import { Shell } from "@/components/shell";
 import { Button, Card, Confirm, ErrorBox, Field, Modal, Pill, useToast } from "@/components/ui";
 import { api, useApi } from "@/lib/api";
-import { clock, hours, PER_DAY, slotLabel, stretches, times } from "@/lib/slots";
+import { clock, hours, notFree, PER_DAY, slotLabel, stretches, times } from "@/lib/slots";
 import { cn, initials } from "@/lib/utils";
 
 type Rules = { need: number; min_slots: number; max_slots: number; gap_slots: number; cap_slots: number };
@@ -40,6 +40,8 @@ function weekRange(monday: string): string {
 /** "need 2 more" / "+1 extra" / "full", as on the mockup's cells. */
 const sub = (n: number, need: number) => (n < need ? `need ${need - n} more` : n > need ? `+${n - need} extra` : "full");
 const hrs = (slots: number) => String(slots / 2);
+/** Students on shift at times they aren't free, e.g. they changed their hours after the draft was made. */
+const clashes = (v: View) => v.students.map((s) => ({ ...s, times: notFree(v.slots, s.id, s.free) })).filter((s) => s.times.length > 0);
 /** "Mon 12/21, 9:00–12:00". */
 const stretch = (week: string, first: number, last: number) => `${DAYS[Math.floor(first / PER_DAY)]} ${shortDate(week, Math.floor(first / PER_DAY))}, ${times(first, last)}`;
 
@@ -51,7 +53,7 @@ function Schedule() {
   const next = useMemo(() => addWeeks(thisMonday(), 1), []);
   const asked = useSearchParams().get("week"); // a can't-make-it text links to the week of the drop
   const [week, setWeek] = useState(asked && /^\d{4}-\d{2}-\d{2}$/.test(asked) && asked <= next ? asked : next);
-  const { data: v, error, setData, reload } = useApi<View>(`/api/schedule/${week}`);
+  const { data: v, error, setData, reload } = useApi<View>(`/api/schedule/${week}`, true);
   const [picked, setPicked] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
@@ -60,7 +62,13 @@ function Schedule() {
   const [texting, setTexting] = useState<number | null>(null); // the slot whose "Text free students" box is open
   const toast = useToast();
 
-  const go = (n: number) => { setWeek(addWeeks(week, n)); setPicked(null); setErr(null); };
+  const go = (n: number) => {
+    const w = addWeeks(week, n);
+    setWeek(w);
+    window.history.replaceState(null, "", `?week=${w}`); // so a refresh stays on this week
+    setPicked(null);
+    setErr(null);
+  };
   /** Every change returns the whole week, so the page just shows what comes back. */
   const act = async (path: string, method: string, done?: string) => {
     setBusy(true);
@@ -75,15 +83,28 @@ function Schedule() {
       setBusy(false);
     }
   };
-  const n = v?.texts_on_publish ?? 0;
-  const who = `${n} ${n === 1 ? "student" : "students"}`;
-  const publish = () => setAsk({
-    title: "Publish this week?", ok: "Publish",
-    body: !v?.republish ? `Students will see it, and this texts ${who} that the schedule is posted.`
-      : n ? `Students will see it, and this texts ${who} whose shifts changed.`
-      : "Students will see it. Nobody's shifts changed, so nobody is texted.",
-    run: () => act(`/api/schedule/${week}/publish`, "POST", "Published"),
-  });
+  /** Loads the week again before asking: students may have changed their hours since this page was opened. */
+  const publish = async () => {
+    setBusy(true);
+    setErr(null);
+    try {
+      const now = await api<View>(`/api/schedule/${week}`);
+      setData(now);
+      const n = now.texts_on_publish, who = `${n} ${n === 1 ? "student" : "students"}`, off = clashes(now).length;
+      const warn = off ? `${off} ${off === 1 ? "student is" : "students are"} scheduled when they aren't free. ` : "";
+      setAsk({
+        title: "Publish this week?", ok: off ? "Publish anyway" : "Publish",
+        body: warn + (!now.republish ? `Students will see it, and this texts ${who} that the schedule is posted.`
+          : n ? `Students will see it, and this texts ${who} whose shifts changed.`
+          : "Students will see it. Nobody's shifts changed, so nobody is texted."),
+        run: () => act(`/api/schedule/${week}/publish`, "POST", "Published"),
+      });
+    } catch (e) {
+      setErr((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
   const dismiss = async (id: number) => {
     try {
       await api(`/api/schedule/alerts/${id}`, { method: "DELETE" });
@@ -103,6 +124,7 @@ function Schedule() {
   // a slot is always picked, so the side panel is never empty: the first short one, else Monday 8:00
   const slot = picked ?? Math.max(0, shown?.slots.findIndex((p) => p.length < need) ?? 0);
   const open = shown?.editable && shown.exists && !shown.published_at;
+  const off = open ? clashes(shown) : []; // drafts only: once published, Ceasar has already decided
   const published = shown?.published_at &&
     new Date(shown.published_at).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZone: "America/Chicago" });
 
@@ -147,6 +169,12 @@ function Schedule() {
                 </div>
               ))}
             </Card>
+          )}
+          {off.length > 0 && (
+            <div className="mb-3.5"><ErrorBox>
+              <b>Scheduled when they aren&apos;t free.</b>{" "}Change them by hand, or Redraft to start over from everyone&apos;s current hours.
+              {off.map((s) => <span key={s.id} className="block"><b>{s.name}</b>: {s.times.map(([a, b]) => stretch(shown.week, a, b)).join(" · ")}</span>)}
+            </ErrorBox></div>
           )}
           <Stats view={shown} need={need} />
           <div className="flex flex-col gap-3.5 min-[900px]:flex-row min-[900px]:items-start">
@@ -322,7 +350,7 @@ function Panel({ view, slot, busy, onAdd, onRemove, onText }: { view: View; slot
       )}
       <Section title={`On shift (${count})`} empty="Nobody yet">
         {view.students.filter((s) => on.has(s.id)).map((s) => (
-          <Person key={s.id} s={s} red action={edit && (
+          <Person key={s.id} s={s} red note={edit && s.free[slot] !== "1" ? "not free then" : undefined} action={edit && (
             <button onClick={() => onRemove(s.id)} disabled={busy} aria-label={`Remove ${s.name} from ${slotLabel(slot)}`}
               className="px-1 text-neutral-400 hover:text-brand"><X className="size-4" strokeWidth={3} /></button>)} />
         ))}

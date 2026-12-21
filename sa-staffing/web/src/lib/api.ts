@@ -1,5 +1,5 @@
 "use client";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type SetStateAction } from "react";
 
 export const API = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8020";
 export const BASE = process.env.NEXT_PUBLIC_BASE_PATH ?? "";
@@ -37,22 +37,34 @@ export async function api<T = unknown>(path: string, opts: { method?: string; bo
   return r.json();
 }
 
-/** Fetch `path` once on mount (skipped when null). `reload` fetches again, e.g. after a change. */
-export function useApi<T>(path: string | null) {
-  const [data, setData] = useState<T | undefined>();
+const LIVE_MS = 5000;
+
+/** Fetch `path` on mount (skipped when null). `reload` fetches again, e.g. after a change.
+ *  `live` also fetches every 5 seconds while the tab is visible, so other people's changes show up by themselves. */
+export function useApi<T>(path: string | null, live = false) {
+  const [data, show] = useState<T | undefined>();
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(!!path);
   const current = useRef(path);
-  const load = useCallback(async () => {
+  // requests are numbered, so an answer that was asked for before what's on screen never replaces it
+  const asked = useRef(0);
+  const shown = useRef(0);
+  const setData = useCallback((d: SetStateAction<T | undefined>) => {
+    shown.current = ++asked.current;
+    show(d);
+  }, []);
+  const load = useCallback(async (quiet = false) => {
     if (!path) return;
+    const n = ++asked.current;
     try {
       const d = await api<T>(path);
-      if (current.current === path) {
-        setData(d);
+      if (current.current === path && n > shown.current) {
+        shown.current = n;
+        show(d);
         setError(null);
       }
     } catch (e) {
-      if (current.current === path) setError((e as Error).message);
+      if (current.current === path && !quiet) setError((e as Error).message); // quiet: keep the page, the next try is 5 s away
     } finally {
       if (current.current === path) setLoading(false);
     }
@@ -62,7 +74,17 @@ export function useApi<T>(path: string | null) {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- load() only sets state after the request resolves
     load();
   }, [path, load]);
-  return { data, error, loading, reload: load, setData };
+  useEffect(() => {
+    if (!live) return;
+    const refresh = () => { if (!document.hidden) load(true); };
+    const timer = setInterval(refresh, LIVE_MS);
+    document.addEventListener("visibilitychange", refresh); // back on this tab: catch up at once
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", refresh);
+    };
+  }, [live, load]);
+  return { data, error, loading, reload: () => load(), setData };
 }
 
 /** Where to go after signing in: the `?next=` page only if it is inside this app (a crafted link can't send people elsewhere). */

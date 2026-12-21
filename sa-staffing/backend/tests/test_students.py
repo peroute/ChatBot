@@ -11,7 +11,7 @@ from app.free import CENTRAL
 from app.models import Alert, FreeHours, PostedFree, Schedule, Shift, User, now as utc_now
 from app.schedule import cut
 from tests.conftest import make_user, needs_db
-from tests.test_shifts import GAP, NEXT, THIS, gaps, put_on, sa, sent, week  # noqa: F401 - fixtures used below
+from tests.test_shifts import GAP, NEXT, THIS, gaps, put_on, sa, sent, spans, week  # noqa: F401 - fixtures used below
 
 pytestmark = needs_db
 
@@ -352,8 +352,8 @@ def test_pickup_respects_last_day(db, week, monkeypatch):
     _, bo_c = sa(db, "bo")
     db.get(User, ana).removed_on = date(2026, 12, 15)  # leaving after Monday
     db.commit()
-    assert ana_c.get("/api/shifts").json()["weeks"][0]["open"] == [{"first": 2, "last": 7}]
-    assert bo_c.get("/api/shifts").json()["weeks"][0]["open"] == [{"first": 2, "last": 7}, {"first": 20, "last": 25}]
+    assert spans(ana_c.get("/api/shifts").json()["weeks"][0]) == [(2, 7)]
+    assert spans(bo_c.get("/api/shifts").json()["weeks"][0]) == [(2, 7), (20, 25)]
     assert ana_c.post(f"/api/shifts/{THIS}/pickup", json={"first": 20, "last": 25}).status_code == 409
 
 

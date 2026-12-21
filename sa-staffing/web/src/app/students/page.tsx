@@ -44,7 +44,7 @@ export default function StudentsPage() {
 
 function Students() {
   const toast = useToast();
-  const { data: students, error, reload } = useApi<Student[]>("/api/students");
+  const { data: students, error, reload } = useApi<Student[]>("/api/students", true);
   const [q, setQ] = useState("");
   const [filter, setFilter] = useState<Filter>("all");
   const [form, setForm] = useState<Form | null>(null);

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { clock, compareToNormal, hours, markBox, missingHours, SAME, slotLabel, stretches, times, centralNow, elapsed, weekMarks, withNormal } from "./slots.ts";
+import { clock, compareToNormal, hours, markBox, missingHours, notFree, SAME, slotLabel, stretches, times, centralNow, elapsed, weekMarks, withNormal } from "./slots.ts";
 
 const BUSY = "0".repeat(90);
 const on = (s) => [...s].flatMap((c, i) => (c === "1" ? [i] : []));
@@ -98,4 +98,11 @@ test("a stretch never runs from one day into the next", () => {
 
 test("compareToNormal marks each slot against the normal week", () => {
   assert.deepEqual(compareToNormal("1100", "1010"), ["free", "extra", "lost", null]);
+});
+
+test("notFree: the times a student is on shift but not free, and nothing for anyone else", () => {
+  const slots = Array.from({ length: 90 }, (_, i) => (i < 4 ? [7, 8] : i === 18 ? [7] : [])); // both Mon 8:00 to 10:00, 7 also Tue 8:00
+  assert.deepEqual(notFree(slots, 7, markBox(BUSY, 0, 1)), [[2, 3], [18, 18]]); // 7 is free Mon 8:00 to 9:00 only
+  assert.deepEqual(notFree(slots, 8, markBox(BUSY, 0, 3)), []); // free for the whole shift
+  assert.deepEqual(notFree(slots, 9, BUSY), []); // not on shift
 });
