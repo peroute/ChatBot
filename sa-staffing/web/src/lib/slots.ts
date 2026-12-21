@@ -58,6 +58,10 @@ export function stretches(on: Iterable<number>): [number, number][] {
   return out;
 }
 
+/** When student `id` is on shift but not free, as stretches. `slots` = who is on each half hour. */
+export const notFree = (slots: number[][], id: number, free: string) =>
+  stretches(slots.flatMap((people, i) => (people.includes(id) && free[i] !== "1" ? [i] : [])));
+
 /** How a week's slot compares to the normal week: free in both, free only this week (extra), free only normally (lost), or neither. */
 export type Mark = "free" | "extra" | "lost" | null;
 export const compareToNormal = (slots: string, normal: string): Mark[] =>
