@@ -1,8 +1,8 @@
 "use client";
-import { Pencil, Plus, RotateCcw, Search, Send, UserMinus } from "lucide-react";
+import { MessageSquare, Pencil, Plus, RotateCcw, Search, Send, UserMinus } from "lucide-react";
 import { useState, type FormEvent } from "react";
 import { Shell } from "@/components/shell";
-import { Button, Card, ErrorBox, Field, inputCls, Modal, Pill, useToast } from "@/components/ui";
+import { Button, Card, Confirm, ErrorBox, Field, inputCls, Modal, Pill, useToast } from "@/components/ui";
 import { api, BASE, useApi } from "@/lib/api";
 import { cn, initials, showPhone, weekLabel } from "@/lib/utils";
 
@@ -27,6 +27,7 @@ const addDays = (day: string, n: number) => new Date(Date.parse(`${day}T00:00:00
 const dayLabel = (day: string) =>
   new Date(`${day}T00:00:00Z`).toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" });
 
+// the API texts the same words (students.text_invite): keep them in step
 const inviteText = (s: Student) =>
   `Hi ${s.name.split(/\s+/)[0]}, you've been added to TTU SA Staffing. Sign up with ${s.email} to set the hours you're free: ${window.location.origin}${BASE}/signup`;
 
@@ -46,6 +47,7 @@ function Students() {
   const [form, setForm] = useState<Form | null>(null);
   const [copyBox, setCopyBox] = useState<string | null>(null); // shown when the browser blocks the clipboard
   const [removing, setRemoving] = useState<Student | null>(null);
+  const [texting, setTexting] = useState<Student | null>(null); // whose "Send text" confirm is open
 
   const today = texasToday();
   const gone = (students ?? []).filter((s) => s.removed_on && s.removed_on <= today);
@@ -72,6 +74,15 @@ function Students() {
       toast("Invite copied");
     } catch {
       setCopyBox(text);
+    }
+  };
+
+  const textInvite = async (s: Student) => {
+    try {
+      await api(`/api/students/${s.id}/text-invite`, { method: "POST" });
+      toast(`Invite texted to ${s.name}`);
+    } catch (e) {
+      toast((e as Error).message);
     }
   };
 
@@ -139,6 +150,14 @@ function Students() {
                   <td className="px-4 py-3">
                     <div className="flex justify-end gap-2">
                       {s.status === "invited" && <Button variant="ghost" className="h-8 px-2.5 text-xs" onClick={() => copyInvite(s)}><Send className="size-3.5" />Copy invite</Button>}
+                      {s.status === "invited" && !s.removed_on && (
+                        // the tooltip sits on a wrapper: a disabled button gets no hover in some browsers
+                        <span title={s.phone ? undefined : "Add a student number to send SMS"}>
+                          <Button variant="ghost" className="h-8 px-2.5 text-xs" disabled={!s.phone} onClick={() => setTexting(s)}>
+                            <MessageSquare className="size-3.5" />Send text
+                          </Button>
+                        </span>
+                      )}
                       <Button className="h-8 px-2.5 text-xs" onClick={() => setForm({ id: s.id, name: s.name, email: s.email, phone: s.phone ?? "" })}>
                         <Pencil className="size-3.5" />Edit
                       </Button>
@@ -178,6 +197,13 @@ function Students() {
 
       {removing && <RemoveBox s={removing} today={today} onClose={() => setRemoving(null)}
         onDone={(msg) => { setRemoving(null); reload(); toast(msg); }} />}
+
+      {texting && (
+        <Confirm title={`Text ${texting.name}?`} ok="Send text" onOk={() => textInvite(texting)} onClose={() => setTexting(null)}>
+          <p className="mb-2">You will send this text to {texting.name} at {showPhone(texting.phone ?? "")}:</p>
+          <p className="rounded-lg bg-subtle p-3 text-ink">{inviteText(texting)}</p>
+        </Confirm>
+      )}
 
       {form && <StudentForm form={form} onClose={() => setForm(null)} onSaved={(msg) => { setForm(null); reload(); toast(msg); }} />}
 

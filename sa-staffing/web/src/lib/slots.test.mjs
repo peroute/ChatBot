@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { clock, hours, markBox, missingHours, SAME, slotLabel, times, centralNow, elapsed, weekMarks, withNormal } from "./slots.ts";
+import { clock, hours, markBox, missingHours, SAME, slotLabel, stretches, times, centralNow, elapsed, weekMarks, withNormal } from "./slots.ts";
 
 const BUSY = "0".repeat(90);
 const on = (s) => [...s].flatMap((c, i) => (c === "1" ? [i] : []));
@@ -85,4 +85,13 @@ test("elapsed: half hours gone on a day, -1 before it starts, 18 once it's over"
   assert.equal(elapsed("2026-12-14", 2, { date: "2026-12-16", minutes: 3 * 60 }), -1); // before 8 AM
   assert.equal(elapsed("2026-12-14", 2, { date: "2026-12-16", minutes: 20 * 60 }), 18); // after 5 PM
   assert.equal(elapsed("2026-12-21", 0, wed115), -1); // next week
+});
+
+test("stretches merge neighbours and split at gaps", () => {
+  assert.deepEqual(stretches([3, 1, 2, 6]), [[1, 3], [6, 6]]);
+  assert.deepEqual(stretches([]), []);
+});
+
+test("a stretch never runs from one day into the next", () => {
+  assert.deepEqual(stretches([16, 17, 18, 19]), [[16, 17], [18, 19]]); // Mon 4:00–5:00, Tue 8:00–9:00
 });

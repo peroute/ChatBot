@@ -11,7 +11,7 @@ from sqlalchemy import delete, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from . import free, models, settings, shifts
+from . import free, models, settings, shifts, texts
 from .db import get_db
 from .draft import PER_DAY
 from .models import FreeHours, LoginSession, Schedule, Shift, User
@@ -167,3 +167,16 @@ def restore(student_id: int, db: Session = Depends(get_db)):
     u.removed_on = None
     db.commit()
     return as_json(u)
+
+
+@router.post("/{student_id}/text-invite")
+def text_invite(student_id: int, tasks: BackgroundTasks, db: Session = Depends(get_db)):
+    """Text an invited student their sign-up link. Same words as Copy invite on the Students page: keep them in step."""
+    u = student(db, student_id)
+    if u.password_hash or u.removed_on:
+        raise HTTPException(409, "Only invited students can be texted an invite")
+    if not u.phone:
+        raise HTTPException(409, "Add a phone number first")
+    tasks.add_task(texts.send_text, u.phone, f"Hi {u.name.split()[0]}, you've been added to TTU SA Staffing. "
+                                             f"Sign up with {u.email} to set the hours you're free: {texts.link('/signup')}")
+    return {"ok": True}

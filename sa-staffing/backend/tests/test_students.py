@@ -342,3 +342,43 @@ def test_restore(manager_client, db, tuesday):
     r = manager_client.post(f"/api/students/{ana}/restore")
     assert r.status_code == 200 and r.json()["removed_on"] is None
     assert login("ana@ttu.edu") == 200  # same password as before
+
+
+# ── texting an invite ─────────────────────────────────────────────────────────
+def test_text_invite_sends_signup_link(manager_client, sent):
+    sid = add(manager_client, name="Maria Lopez", phone="8065550100")
+    assert manager_client.post(f"/api/students/{sid}/text-invite").status_code == 200
+    assert len(sent) == 1
+    phone, body = sent[0]
+    assert phone == "8065550100"
+    assert body.startswith("Hi Maria, you've been added to TTU SA Staffing. Sign up with maria@ttu.edu")
+    assert body.endswith("/signup")
+
+
+def test_text_invite_needs_phone(manager_client, sent):
+    sid = add(manager_client)
+    r = manager_client.post(f"/api/students/{sid}/text-invite")
+    assert (r.status_code, sent) == (409, [])
+    assert "phone" in r.json()["detail"]
+
+
+def test_text_invite_only_for_invited(manager_client, db, sent):
+    make_user(db, "sam@ttu.edu", "sa", password="sam-password-1", phone="8065550101")
+    sid = db.scalar(select(User.id).where(User.email == "sam@ttu.edu"))
+    assert manager_client.post(f"/api/students/{sid}/text-invite").status_code == 409
+    assert sent == []
+
+
+def test_text_invite_refuses_removed(manager_client, sent):
+    sid = add(manager_client, phone="8065550100")
+    manager_client.post(f"/api/students/{sid}/remove", json={})
+    assert manager_client.post(f"/api/students/{sid}/text-invite").status_code == 409
+    assert sent == []
+
+
+def test_sa_cannot_text_invite(client, db, sent):
+    make_user(db, "sam@ttu.edu", "sa", password="sam-password-1", phone="8065550101")
+    client.post("/api/login", json={"email": "sam@ttu.edu", "password": "sam-password-1"})
+    sid = db.scalar(select(User.id).where(User.email == "sam@ttu.edu"))
+    assert client.post(f"/api/students/{sid}/text-invite").status_code == 403
+    assert sent == []

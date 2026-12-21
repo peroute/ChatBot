@@ -10,7 +10,7 @@ import { cn, weekLabel } from "@/lib/utils";
 
 type Week = { week: string; slots: string; note: string | null }; // week: "normal" or its Monday, "2026-12-14"
 type Free = { this_week: string; normal: string; weeks: Week[]; // weeks: different weeks, posted ones left out
-  posted: string[]; has_posted_shifts: boolean }; // posted weeks are frozen: edits only shape the weeks after them
+  posted: string[]; has_posted_shifts: boolean }; // posted weeks are frozen: edits only shape weeks that aren't posted
 type Draft = { slots: string; note: string }; // as stored: a different week holds only its differences (lib/slots.ts)
 
 const NORMAL = "normal";
@@ -53,7 +53,8 @@ function WhenImFree() {
   const weeks = [...new Set([...Object.keys(saved), ...Object.keys(drafts)])].filter((w) => w !== NORMAL).sort();
   const choices = Array.from({ length: WEEKS_AHEAD }, (_, n) => addWeeks(data.this_week, n))
     .filter((w) => !weeks.includes(w) && !data.posted.includes(w));
-  const from = data.posted.length ? addWeeks(data.posted[data.posted.length - 1], 1) : null; // first week edits can change
+  // named one by one: a week before a posted one can still be unposted (skipped), and edits do shape it
+  const posted = data.posted.map((w) => weekLabel(w).replace("Wk", "week")).join(" and ");
 
   const normal = (drafts[NORMAL] ?? saved[NORMAL]).slots; // as shown on the Normal tab, saved or not
   const current = drafts[tab] ?? saved[tab];
@@ -110,7 +111,7 @@ function WhenImFree() {
   return (
     <Card className="p-4">
       <p className="mb-3 text-sm text-muted">Set your normal week. Add a different week if you&apos;re sick, away or busy.
-        {from && <> Posted weeks are set: changes count from the {weekLabel(from).replace("Wk", "week")}.</>}</p>
+        {posted && <> Posted weeks stay the same ({posted}): changes count for every other week.</>}</p>
 
       <div className="mb-3 flex flex-wrap items-center gap-1.5">
         {[NORMAL, ...weeks].map((w) => (
@@ -156,10 +157,10 @@ function WhenImFree() {
         <Button variant="primary" className="flex-1" onClick={save} busy={busy === "save"} disabled={!!busy || !unsaved(tab)}>Save</Button>
       </div>
 
-      {remind && from && (
+      {remind && posted && (
         <Modal title="Saved" onClose={() => setRemind(false)}>
           <p className="text-sm text-muted">
-            Your changes count from the <b className="text-ink">{weekLabel(from).replace("Wk", "week")}</b>. Your posted shifts stay the same.
+            Your changes count for every week that isn&apos;t posted. Your shifts in the <b className="text-ink">{posted}</b> stay the same.
             If you can&apos;t make one, drop it in <b className="text-ink">My shifts</b>.
           </p>
           <div className="mt-5 flex justify-end">
