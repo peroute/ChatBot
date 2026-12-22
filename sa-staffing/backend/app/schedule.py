@@ -7,9 +7,10 @@ from collections import Counter, defaultdict
 from dataclasses import asdict
 from datetime import date, timedelta, timezone
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
 from pydantic import BaseModel
 from sqlalchemy import delete, select
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -230,33 +231,31 @@ def redraft(week: str, db: Session = Depends(get_db)):
     return week_view(db, week, True)
 
 
-def check_slot(db: Session, slot: int, user_id: int) -> None:
-    if not 0 <= slot < SLOTS:
+def check_slots(db: Session, slots: list[int], user_id: int) -> None:
+    if any(not 0 <= s < SLOTS for s in slots):
         raise HTTPException(422, f"Slot must be 0 to {SLOTS - 1}")
     u = db.get(User, user_id)
     if not u or u.role != "sa":
         raise HTTPException(404, "No such student")
 
 
-@router.put("/{week}/slots/{slot}/{user_id}")
-def add_to_slot(week: str, slot: int, user_id: int, db: Session = Depends(get_db)):
-    """Ceasar puts someone on a slot, even if they aren't free or are over the cap: his call."""
+@router.put("/{week}/shifts/{user_id}")
+def add_to_slots(week: str, user_id: int, slot: list[int] = Query(), db: Session = Depends(get_db)):
+    """Ceasar puts someone on one or more half hours (?slot=2&slot=3), even if they aren't free or are over the cap: his call.
+    All of them are saved, or none."""
     week, _ = open_week(db, week, unpublished=True)
-    check_slot(db, slot, user_id)
-    if not db.get(Shift, (week, slot, user_id)):
-        db.add(Shift(week=week, slot=slot, user_id=user_id))
-        try:
-            db.commit()
-        except IntegrityError:  # the same add from another tab got there first: same result
-            db.rollback()
+    check_slots(db, slot, user_id)
+    # half hours they're already on, or that another tab adds at the same moment, are skipped
+    db.execute(insert(Shift).values([{"week": week, "slot": s, "user_id": user_id} for s in set(slot)]).on_conflict_do_nothing())
+    db.commit()
     return week_view(db, week, True)
 
 
-@router.delete("/{week}/slots/{slot}/{user_id}")
-def remove_from_slot(week: str, slot: int, user_id: int, db: Session = Depends(get_db)):
+@router.delete("/{week}/shifts/{user_id}")
+def remove_from_slots(week: str, user_id: int, slot: list[int] = Query(), db: Session = Depends(get_db)):
     week, _ = open_week(db, week, unpublished=True)
-    check_slot(db, slot, user_id)
-    db.execute(delete(Shift).where(Shift.week == week, Shift.slot == slot, Shift.user_id == user_id))
+    check_slots(db, slot, user_id)
+    db.execute(delete(Shift).where(Shift.week == week, Shift.slot.in_(slot), Shift.user_id == user_id))
     db.commit()
     return week_view(db, week, True)
 

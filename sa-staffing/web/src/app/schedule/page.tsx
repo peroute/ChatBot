@@ -1,11 +1,12 @@
 "use client";
 import { ChevronLeft, ChevronRight, MessageSquare, Plus, RotateCw, SlidersHorizontal, X } from "lucide-react";
 import { useSearchParams } from "next/navigation";
-import { Suspense, useMemo, useState, type FormEvent, type ReactNode } from "react";
+import { Suspense, useEffect, useMemo, useRef, useState, type FormEvent, type PointerEvent, type ReactNode } from "react";
+import { slotAt } from "@/components/free-grid";
 import { Shell } from "@/components/shell";
 import { Button, Card, Confirm, ErrorBox, Field, Modal, Pill, useToast } from "@/components/ui";
 import { api, useApi } from "@/lib/api";
-import { clock, hours, notFree, PER_DAY, slotLabel, stretches, times } from "@/lib/slots";
+import { blockFor, hours, notFree, PER_DAY, slotLabel, stretches, times } from "@/lib/slots";
 import { cn, initials } from "@/lib/utils";
 
 type Rules = { need: number; min_slots: number; max_slots: number; gap_slots: number; cap_slots: number };
@@ -14,6 +15,7 @@ type Alert = { id: number; name: string; first: number; last: number; created_at
 type View = { week: string; editable: boolean; exists: boolean; published_at: string | null; slots: number[][];
   students: Student[]; rules: Rules; alerts: Alert[];
   texts_on_publish: number; republish: boolean }; // republish: published before, so only students whose shifts changed are texted
+type Block = [first: number, last: number]; // half hours on one day; first = last for a single one
 type Helpers = { first: number; last: number; people: { id: number; name: string; first: number; last: number }[] };
 
 const DAY = 864e5;
@@ -45,6 +47,10 @@ const clashes = (v: View) => v.students.map((s) => ({ ...s, times: notFree(v.slo
 /** "Mon 12/21, 9:00–12:00". */
 const stretch = (week: string, first: number, last: number) => `${DAYS[Math.floor(first / PER_DAY)]} ${shortDate(week, Math.floor(first / PER_DAY))}, ${times(first, last)}`;
 
+/** Half hours of one day as times: "9:00–10:30, 11:00–12:00". */
+const when = (slots: number[]) => stretches(slots).map(([a, b]) => times(a, b)).join(", ");
+const shiftPath = (week: string, id: number, slots: number[]) => `/api/schedule/${week}/shifts/${id}?${slots.map((s) => `slot=${s}`).join("&")}`;
+
 export default function SchedulePage() {
   return <Shell role="manager"><Suspense><Schedule /></Suspense></Shell>;
 }
@@ -54,7 +60,8 @@ function Schedule() {
   const asked = useSearchParams().get("week"); // a can't-make-it text links to the week of the drop
   const [week, setWeek] = useState(asked && /^\d{4}-\d{2}-\d{2}$/.test(asked) && asked <= next ? asked : next);
   const { data: v, error, setData, reload } = useApi<View>(`/api/schedule/${week}`, true);
-  const [picked, setPicked] = useState<number | null>(null);
+  const [picked, setPicked] = useState<Block | null>(null);
+  const [who, setWho] = useState<number | null>(null); // the student whose week the grid shows
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [rulesOpen, setRulesOpen] = useState(false);
@@ -62,11 +69,24 @@ function Schedule() {
   const [texting, setTexting] = useState<number | null>(null); // the slot whose "Text free students" box is open
   const toast = useToast();
 
+  // pressing on empty space goes back to everyone; buttons (slots, + and ✕) and dialogs keep the student picked.
+  // Where the press starts counts, not the click: a drag over slots ends elsewhere. <html> itself = the page's scrollbar.
+  useEffect(() => {
+    if (who === null) return;
+    const away = (e: MouseEvent) => {
+      const at = e.target as Element;
+      if (at !== document.documentElement && !at.closest("button, a, [role=dialog]")) setWho(null);
+    };
+    document.addEventListener("mousedown", away);
+    return () => document.removeEventListener("mousedown", away);
+  }, [who]);
+
   const go = (n: number) => {
     const w = addWeeks(week, n);
     setWeek(w);
     window.history.replaceState(null, "", `?week=${w}`); // so a refresh stays on this week
     setPicked(null);
+    setWho(null);
     setErr(null);
   };
   /** Every change returns the whole week, so the page just shows what comes back. */
@@ -122,7 +142,8 @@ function Schedule() {
   const shown = v && v.week === week ? v : undefined; // the old week's data stays in memory while the new one loads
   const need = shown?.rules.need ?? 7;
   // a slot is always picked, so the side panel is never empty: the first short one, else Monday 8:00
-  const slot = picked ?? Math.max(0, shown?.slots.findIndex((p) => p.length < need) ?? 0);
+  const short = Math.max(0, shown?.slots.findIndex((p) => p.length < need) ?? 0);
+  const block: Block = picked ?? [short, short];
   const open = shown?.editable && shown.exists && !shown.published_at;
   const off = open ? clashes(shown) : []; // drafts only: once published, Ceasar has already decided
   const published = shown?.published_at &&
@@ -178,22 +199,23 @@ function Schedule() {
           )}
           <Stats view={shown} need={need} />
           <div className="flex flex-col gap-3.5 min-[900px]:flex-row min-[900px]:items-start">
-            <Grid view={shown} need={need} selected={slot} onSelect={setPicked} />
-            <Panel view={shown} slot={slot} busy={busy}
-              // pin the slot first: once it fills, "the first short slot" would move the panel elsewhere
-              onAdd={(s, notFree) => {
-                setPicked(slot);
-                const run = () => act(`/api/schedule/${week}/slots/${slot}/${s.id}`, "PUT");
+            <Grid view={shown} need={need} selected={block} onSelect={setPicked} who={who} onClear={() => setWho(null)} />
+            <Panel view={shown} block={block} busy={busy} who={who} onWho={(id) => setWho(who === id ? null : id)}
+              // pin the block first: once it fills, "the first short slot" would move the panel elsewhere
+              onAdd={(s, slots, notFree) => {
+                setPicked(block);
+                const run = () => act(shiftPath(week, s.id, slots), "PUT");
+                const at = `${DAYS[Math.floor(slots[0] / PER_DAY)]} ${when(slots)}`;
                 // not free or at the hour cap is allowed (Ceasar's call), but asked first so it's never a misclick
-                const capH = shown.rules.cap_slots / 2;
-                const why = [notFree && `${s.name} marked ${slotLabel(slot)} as not free.`,
-                  s.hours >= capH && `${s.name} is already scheduled ${s.hours} h this week (the cap is ${capH} h).`].filter(Boolean);
+                const capH = shown.rules.cap_slots / 2, after = s.hours + slots.length / 2;
+                const why = [notFree && `${s.name} marked ${at} as not free.`,
+                  after > capH && `This puts ${s.name} at ${after} h this week (the cap is ${capH} h).`].filter(Boolean);
                 if (why.length) setAsk({ title: `Add ${s.name}?`, ok: "Add anyway", run,
-                  body: `${why.join(" ")} Add them to ${slotLabel(slot)} anyway?` });
+                  body: `${why.join(" ")} Add them to ${at} anyway?` });
                 else run();
               }}
-              onRemove={(id) => { setPicked(slot); act(`/api/schedule/${week}/slots/${slot}/${id}`, "DELETE"); }}
-              onText={() => { setPicked(slot); setTexting(slot); }} />
+              onRemove={(id, slots) => { setPicked(block); act(shiftPath(week, id, slots), "DELETE"); }}
+              onText={(slot) => { setPicked(block); setTexting(slot); }} />
           </div>
           <ByStudent view={shown} />
         </>
@@ -229,42 +251,80 @@ function Stats({ view, need }: { view: View; need: number }) {
   );
 }
 
-function Grid({ view, need, selected, onSelect }: { view: View; need: number; selected: number; onSelect: (i: number) => void }) {
+function Grid({ view, need, selected, onSelect, who, onClear }: { view: View; need: number; selected: Block; onSelect: (b: Block) => void; who: number | null; onClear: () => void }) {
+  const from = useRef<number | null>(null); // where the block starts
+  const dragging = useRef(false);
+  /** Pick one half hour, or stretch the block from where it started to `i`, always on the day it started. */
+  const pick = (i: number, extend: boolean) => {
+    if (!extend || from.current === null) from.current = i;
+    const a = from.current, b = Math.floor(a / PER_DAY) * PER_DAY + (i % PER_DAY);
+    onSelect([Math.min(a, b), Math.max(a, b)]);
+  };
+  const start = (e: PointerEvent<HTMLDivElement>) => {
+    const i = slotAt(e);
+    if (i === null || e.button !== 0 || e.pointerType === "touch") return; // a finger scrolls the page; its taps arrive as clicks
+    e.currentTarget.setPointerCapture(e.pointerId); // keep getting moves, and the release, outside the grid too
+    dragging.current = true;
+    pick(i, e.shiftKey);
+  };
+  const move = (e: PointerEvent<HTMLDivElement>) => {
+    const i = dragging.current ? slotAt(e) : null;
+    if (i !== null) pick(i, true);
+  };
+  const stop = () => { dragging.current = false; };
+  const student = view.students.find((s) => s.id === who);
   return (
     <Card className="min-w-0 flex-1 overflow-x-auto p-3.5">
-      <div className="grid min-w-[480px] grid-cols-[44px_repeat(5,1fr)] gap-[5px]">
+      <div onPointerDown={start} onPointerMove={move} onPointerUp={stop} onPointerCancel={stop}
+        className="grid min-w-[480px] grid-cols-[44px_repeat(5,1fr)] gap-[5px]">
         <span />
         {DAYS.map((d, day) => (
           <div key={d} className="self-center text-center text-xs font-semibold text-muted">{d} <span className="font-normal">{shortDate(view.week, day)}</span></div>
         ))}
         {Array.from({ length: PER_DAY }, (_, n) => (
-          <Row key={n} n={n} view={view} need={need} selected={selected} onSelect={onSelect} />
+          <Row key={n} n={n} view={view} need={need} selected={selected} onPick={pick} student={student} />
         ))}
       </div>
       <div className="mt-2.5 flex flex-wrap items-center gap-2.5 text-xs text-muted">
-        <span className="rounded-full bg-brand px-2.5 py-0.5 text-[11px] font-bold text-white">under {need}</span>
-        <span className="rounded-full border border-line bg-white px-2.5 py-0.5 text-[11px] font-bold text-neutral-600">exactly {need}</span>
-        <span className="rounded-full bg-[#1a1a1a] px-2.5 py-0.5 text-[11px] font-bold text-white">extra</span>
-        <span>· Minimum {need} per half hour, 8 AM – 5 PM · {view.published_at && view.editable ? "Unpublish to change who's on" : "click a half hour to change who's on"}</span>
+        {student ? (
+          <>
+            <button onClick={onClear} className="font-semibold text-brand hover:underline">{student.name}&apos;s week · Show everyone</button>
+            <span className="rounded-full bg-brand px-2.5 py-0.5 text-[11px] font-bold text-white">scheduled</span>
+            <span className="rounded-full bg-neutral-300 px-2.5 py-0.5 text-[11px] font-bold text-ink">free</span>
+            <span className="rounded-full border border-line bg-white px-2.5 py-0.5 text-[11px] font-bold text-neutral-400">not free</span>
+          </>
+        ) : (
+          <>
+            <span className="rounded-full bg-brand px-2.5 py-0.5 text-[11px] font-bold text-white">under {need}</span>
+            <span className="rounded-full border border-line bg-white px-2.5 py-0.5 text-[11px] font-bold text-neutral-600">exactly {need}</span>
+            <span className="rounded-full bg-[#1a1a1a] px-2.5 py-0.5 text-[11px] font-bold text-white">extra</span>
+          </>
+        )}
+        <span>· Minimum {need} per half hour, 8 AM – 5 PM · {view.published_at && view.editable ? "Unpublish to change who's on" : "click a half hour, or drag over several, to change who's on"}</span>
       </div>
     </Card>
   );
 }
 
-function Row({ n, view, need, selected, onSelect }: { n: number; view: View; need: number; selected: number; onSelect: (i: number) => void }) {
+function Row({ n, view, need, selected, onPick, student }: { n: number; view: View; need: number; selected: Block; onPick: (i: number, extend: boolean) => void; student?: Student }) {
   const h = 8 + n / 2;
   return (
     <>
       <span className="self-center text-center text-xs font-semibold text-muted">{n % 2 ? "" : `${h > 12 ? h - 12 : h}${h >= 12 ? "p" : "a"}`}</span>
       {DAYS.map((_, day) => {
         const i = day * PER_DAY + n, count = view.slots[i].length, short = count < need, extra = count > need;
+        const on = i >= selected[0] && i <= selected[1];
+        // with a student picked, the colors mean the same as in "By student"
+        const theirs = student && (view.slots[i].includes(student.id) ? "scheduled" : student.free[i] === "1" ? "free" : "not free");
+        const red = theirs ? theirs === "scheduled" : short, black = !theirs && extra;
         return (
-          <button key={i} onClick={() => onSelect(i)} aria-label={`${slotLabel(i)}, ${count} ${count === 1 ? "person" : "people"}`} aria-pressed={selected === i}
+          <button key={i} data-i={i} onClick={(e) => onPick(i, e.shiftKey)} aria-label={`${slotLabel(i)}, ${count} ${count === 1 ? "person" : "people"}${theirs ? `, ${student.name} ${theirs}` : ""}`} aria-pressed={on}
             className={cn("rounded-lg border px-1 py-1.5 text-center text-[15px] leading-tight font-extrabold select-none",
-              short ? "border-brand bg-brand text-white" : extra ? "border-[#1a1a1a] bg-[#1a1a1a] text-white" : "border-line bg-white text-ink",
-              selected === i && cn("outline-[3px] outline-offset-2 outline-solid", short ? "outline-black" : "outline-brand"))}>
+              red ? "border-brand bg-brand text-white" : black ? "border-[#1a1a1a] bg-[#1a1a1a] text-white"
+                : theirs === "free" ? "border-neutral-300 bg-neutral-300 text-ink" : theirs ? "border-line bg-white text-neutral-400" : "border-line bg-white text-ink",
+              on && cn("outline-[3px] outline-offset-2 outline-solid", red ? "outline-black" : "outline-brand"))}>
             {count}
-            <small className={cn("block text-[10.5px] font-medium", short ? "text-[#ffd6d6]" : extra ? "text-[#bbb]" : "text-[#888]")}>{sub(count, need)}</small>
+            <small className={cn("block text-[10.5px] font-medium", red ? "text-[#ffd6d6]" : black ? "text-[#bbb]" : theirs === "free" ? "text-neutral-700" : "text-[#888]")}>{theirs ?? sub(count, need)}</small>
           </button>
         );
       })}
@@ -321,48 +381,71 @@ function ByStudent({ view }: { view: View }) {
   );
 }
 
-function Panel({ view, slot, busy, onAdd, onRemove, onText }: { view: View; slot: number; busy: boolean;
-  onAdd: (s: Student, notFree: boolean) => void; onRemove: (id: number) => void; onText: () => void }) {
+/** Who is on the picked half hours, and who could be. With one half hour picked, the "for part" groups are always empty. */
+function Panel({ view, block: [first, last], busy, who, onWho, onAdd, onRemove, onText }: { view: View; block: Block; busy: boolean; who: number | null; onWho: (id: number) => void;
+  onAdd: (s: Student, slots: number[], notFree: boolean) => void; onRemove: (id: number, slots: number[]) => void; onText: (slot: number) => void }) {
   const need = view.rules.need, capH = view.rules.cap_slots / 2;
-  const day = Math.floor(slot / PER_DAY), n = slot % PER_DAY;
-  const on = new Set(view.slots[slot]);
-  const rest = view.students.filter((s) => !on.has(s.id));
-  const fewest = (a: Student, b: Student) => a.hours - b.hours || a.name.localeCompare(b.name);
-  const free = rest.filter((s) => s.free[slot] === "1").sort(fewest);
-  const notFree = rest.filter((s) => s.free[slot] !== "1").sort(fewest);
+  const day = Math.floor(first / PER_DAY), block = Array.from({ length: last - first + 1 }, (_, k) => first + k), one = first === last;
+  const count = (i: number) => view.slots[i].length;
+  const uneven = block.filter((i) => count(i) !== need), short = block.find((i) => count(i) < need);
+  // back-to-back half hours with the same count share a line
+  const gaps = uneven.reduce<number[][]>((out, i) => {
+    const run = out.at(-1);
+    if (run && run.at(-1) === i - 1 && count(i) === count(i - 1)) run.push(i);
+    else out.push([i]);
+    return out;
+  }, []);
+  const people = view.students.map((s) => ({ s, ...blockFor(view.slots, block, s.id, s.free) }));
+  type P = (typeof people)[number];
+  const fewest = (a: P, b: P) => a.s.hours - b.s.hours || a.s.name.localeCompare(b.s.name);
+  const all = people.filter((p) => p.on.length === block.length);
+  const part = people.filter((p) => p.on.length > 0 && p.on.length < block.length);
+  const off = people.filter((p) => p.on.length === 0).sort(fewest);
+  const free = off.filter((p) => !p.ask && p.add.length === block.length);
+  const freePart = off.filter((p) => !p.ask && p.add.length < block.length);
+  const notFree = off.filter((p) => p.ask);
   const edit = view.editable && !view.published_at; // a published week is locked until Unpublish
-  const count = on.size;
-  const capNote = (s: Student) => (s.hours >= capH ? `at ${capH} h` : undefined);
-  const add = (s: Student, notFree?: boolean) => edit && (
-    <button onClick={() => onAdd(s, !!notFree)}
-      disabled={busy} aria-label={`Add ${s.name} to ${slotLabel(slot)}`}
-      className="rounded-md border-[1.5px] border-brand bg-white px-1.5 py-0.5 text-brand hover:bg-brand-soft"><Plus className="size-3.5" strokeWidth={3} /></button>
-  );
+
+  const person = ({ s, on, add, ask }: P, note?: string) => {
+    const clash = edit ? on.filter((i) => s.free[i] !== "1") : [];
+    const notes = [note, clash.length > 0 && (clash.length === block.length ? "not free then" : `not free ${when(clash)}`),
+      on.length === 0 && s.hours >= capH && `at ${capH} h`].filter(Boolean).join(" · ");
+    return (
+      <Person key={s.id} s={s} on={who === s.id} onClick={() => onWho(s.id)} red={on.length > 0} dim={on.length === 0 && ask} note={notes} action={edit && (
+        <>
+          {add.length > 0 && (
+            <button onClick={() => onAdd(s, add, ask)} disabled={busy} aria-label={`Add ${s.name} to ${DAYS[day]} ${when(add)}`}
+              className="rounded-md border-[1.5px] border-brand bg-white px-1.5 py-0.5 text-brand hover:bg-brand-soft"><Plus className="size-3.5" strokeWidth={3} /></button>
+          )}
+          {on.length > 0 && (
+            <button onClick={() => onRemove(s.id, on)} disabled={busy} aria-label={`Remove ${s.name} from ${DAYS[day]} ${when(on)}`}
+              className="px-1 text-neutral-400 hover:text-brand"><X className="size-4" strokeWidth={3} /></button>
+          )}
+        </>
+      )} />
+    );
+  };
 
   return (
     <Card className="p-3.5 min-[900px]:sticky min-[900px]:top-4 min-[900px]:w-[300px] min-[900px]:flex-none">
-      <h2 className="text-base font-bold">{DAYS[day]} {shortDate(view.week, day)} · {clock(n)}–{clock(n + 1)}</h2>
+      <h2 className="text-base font-bold">{DAYS[day]} {shortDate(view.week, day)} · {times(first, last)}</h2>
       <div className="text-xs text-muted">
-        {count} of {need}{count < need ? <> · <b className="text-brand">need {need - count} more</b></> : count > need ? ` · ${count - need} extra` : " · full"}
-      </div>
-      {view.published_at && view.editable && count < need && (
-        <Button variant="ghost" className="mt-2.5 w-full" onClick={onText}><MessageSquare className="size-4" />Text free students</Button>
-      )}
-      <Section title={`On shift (${count})`} empty="Nobody yet">
-        {view.students.filter((s) => on.has(s.id)).map((s) => (
-          <Person key={s.id} s={s} red note={edit && s.free[slot] !== "1" ? "not free then" : undefined} action={edit && (
-            <button onClick={() => onRemove(s.id)} disabled={busy} aria-label={`Remove ${s.name} from ${slotLabel(slot)}`}
-              className="px-1 text-neutral-400 hover:text-brand"><X className="size-4" strokeWidth={3} /></button>)} />
+        {one ? `${count(first)} of ${need}` : `${hrs(block.length)} h`}{gaps.length === 0 && " · full"}
+        {gaps.map((run) => (
+          <span key={run[0]} className={cn(!one && "block")}>{one ? " · " : `${when(run)}: `}
+            <b className={cn(count(run[0]) < need && "text-brand")}>{sub(count(run[0]), need)}</b></span>
         ))}
-      </Section>
-      <Section title={`Free, not scheduled (${free.length})`} empty="Nobody else is free this half hour">
-        {free.map((s) => <Person key={s.id} s={s} note={capNote(s)} action={add(s)} />)}
-      </Section>
-      {notFree.length > 0 && (
-        <Section title={`Not free (${notFree.length})`}>
-          {notFree.map((s) => <Person key={s.id} s={s} dim note={capNote(s)} action={add(s, true)} />)}
-        </Section>
+      </div>
+      {view.published_at && view.editable && short !== undefined && (
+        <Button variant="ghost" className="mt-2.5 w-full" onClick={() => onText(short)}><MessageSquare className="size-4" />Text free students</Button>
       )}
+      <Section title={`${one ? "On shift" : "On the whole time"} (${all.length})`} empty="Nobody yet">{all.map((p) => person(p))}</Section>
+      {part.length > 0 && <Section title={`On for part (${part.length})`}>{part.map((p) => person(p, `on ${when(p.on)}`))}</Section>}
+      <Section title={`${one ? "Free, not scheduled" : "Free the whole time"} (${free.length})`} empty={`Nobody else is free ${one ? "this half hour" : "the whole time"}`}>
+        {free.map((p) => person(p))}
+      </Section>
+      {freePart.length > 0 && <Section title={`Free for part (${freePart.length})`}>{freePart.map((p) => person(p, `free ${when(p.add)}`))}</Section>}
+      {notFree.length > 0 && <Section title={`Not free (${notFree.length})`}>{notFree.map((p) => person(p))}</Section>}
     </Card>
   );
 }
@@ -376,16 +459,18 @@ function Section({ title, empty, children }: { title: string; empty?: string; ch
   );
 }
 
-function Person({ s, red, dim, note, action }: { s: Student; red?: boolean; dim?: boolean; note?: string; action: ReactNode }) {
+function Person({ s, on, onClick, red, dim, note, action }: { s: Student; on: boolean; onClick: () => void; red?: boolean; dim?: boolean; note?: string; action: ReactNode }) {
   return (
-    <div className={cn("flex items-center gap-2 rounded-lg px-1 py-1.5 hover:bg-[#fafafa]", dim && "opacity-60")}>
-      <span className={cn("flex size-7 flex-none items-center justify-center rounded-full text-[11px] font-bold text-white", red ? "bg-brand" : "bg-[#333]")}>
-        {initials(s.name)}
-      </span>
-      <span className="min-w-0 flex-1">
-        <span className="block truncate text-sm">{s.name}</span>
-        <span className="block text-xs text-muted">{s.hours} h scheduled · {hours(s.free)} h free{note && ` · ${note}`}</span>
-      </span>
+    <div className={cn("flex items-center gap-2 rounded-lg px-1 py-1.5", on ? "bg-brand-soft" : cn("hover:bg-[#fafafa]", dim && "opacity-60"))}>
+      <button onClick={onClick} aria-pressed={on} title={`Show ${s.name}'s week`} className="flex min-w-0 flex-1 items-center gap-2 text-left">
+        <span className={cn("flex size-7 flex-none items-center justify-center rounded-full text-[11px] font-bold text-white", red ? "bg-brand" : "bg-[#333]")}>
+          {initials(s.name)}
+        </span>
+        <span className="min-w-0 flex-1">
+          <span className="block truncate text-sm">{s.name}</span>
+          <span className="block text-xs text-muted">{s.hours} h scheduled · {hours(s.free)} h free{note && ` · ${note}`}</span>
+        </span>
+      </button>
       {action}
     </div>
   );

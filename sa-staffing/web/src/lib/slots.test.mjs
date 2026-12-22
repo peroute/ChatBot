@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { clock, compareToNormal, hours, markBox, missingHours, notFree, SAME, slotLabel, stretches, times, centralNow, elapsed, weekMarks, withNormal } from "./slots.ts";
+import { blockFor, clock, compareToNormal, hours, markBox, missingHours, notFree, SAME, slotLabel, stretches, times, centralNow, elapsed, weekMarks, withNormal } from "./slots.ts";
 
 const BUSY = "0".repeat(90);
 const on = (s) => [...s].flatMap((c, i) => (c === "1" ? [i] : []));
@@ -105,4 +105,24 @@ test("notFree: the times a student is on shift but not free, and nothing for any
   assert.deepEqual(notFree(slots, 7, markBox(BUSY, 0, 1)), [[2, 3], [18, 18]]); // 7 is free Mon 8:00 to 9:00 only
   assert.deepEqual(notFree(slots, 8, markBox(BUSY, 0, 3)), []); // free for the whole shift
   assert.deepEqual(notFree(slots, 9, BUSY), []); // not on shift
+});
+
+// Mon 9:00-11:00 is slots 2-5. Student 1 is on 2 and 3.
+const BLOCK = [2, 3, 4, 5];
+const SLOTS = Array.from({ length: 90 }, (_, i) => (i === 2 || i === 3 ? [1, 9] : [9]));
+const freeAt = (...is) => [...BUSY].map((_, i) => (is.includes(i) ? "1" : "0")).join("");
+
+test("a block: on all of it, nothing left to add", () => {
+  assert.deepEqual(blockFor(SLOTS, BLOCK, 9, BUSY), { on: BLOCK, add: [], ask: false });
+});
+
+test("a block: on for part, adding fills only the free rest, or all the rest after asking", () => {
+  assert.deepEqual(blockFor(SLOTS, BLOCK, 1, freeAt(2, 3, 4)), { on: [2, 3], add: [4], ask: false });
+  assert.deepEqual(blockFor(SLOTS, BLOCK, 1, freeAt(2, 3)), { on: [2, 3], add: [4, 5], ask: true });
+});
+
+test("a block: free for all, for part, or not at all", () => {
+  assert.deepEqual(blockFor(SLOTS, BLOCK, 7, "1".repeat(90)), { on: [], add: BLOCK, ask: false });
+  assert.deepEqual(blockFor(SLOTS, BLOCK, 7, freeAt(1, 2, 5, 6)), { on: [], add: [2, 5], ask: false });
+  assert.deepEqual(blockFor(SLOTS, BLOCK, 7, freeAt(1, 6)), { on: [], add: BLOCK, ask: true });
 });

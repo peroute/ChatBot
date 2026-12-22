@@ -62,6 +62,14 @@ export function stretches(on: Iterable<number>): [number, number][] {
 export const notFree = (slots: number[][], id: number, free: string) =>
   stretches(slots.flatMap((people, i) => (people.includes(id) && free[i] !== "1" ? [i] : [])));
 
+/** Student `id` during a block of half hours: the ones they're `on`, and the ones "+" would `add`: the rest they're free for,
+ *  or all the rest if they're free for none of it (`ask` first). */
+export function blockFor(slots: number[][], block: number[], id: number, free: string) {
+  const on = block.filter((i) => slots[i].includes(id)), rest = block.filter((i) => !on.includes(i));
+  const can = rest.filter((i) => free[i] === "1");
+  return { on, add: can.length ? can : rest, ask: rest.length > 0 && can.length === 0 };
+}
+
 /** How a week's slot compares to the normal week: free in both, free only this week (extra), free only normally (lost), or neither. */
 export type Mark = "free" | "extra" | "lost" | null;
 export const compareToNormal = (slots: string, normal: string): Mark[] =>

@@ -9,7 +9,7 @@ const hour = (n: number) => ((8 + Math.floor(n / 2) + 11) % 12) + 1; // row 0 = 
 const ampm = (n: number) => (n < 8 ? "AM" : "PM");
 
 /** The slot drawn at this spot on the screen, or null when it isn't on a slot. */
-function slotAt(e: { clientX: number; clientY: number }): number | null {
+export function slotAt(e: { clientX: number; clientY: number }): number | null {
   const i = document.elementFromPoint(e.clientX, e.clientY)?.closest<HTMLElement>("[data-i]")?.dataset.i;
   return i === undefined ? null : Number(i);
 }

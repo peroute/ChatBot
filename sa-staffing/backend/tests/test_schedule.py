@@ -53,7 +53,7 @@ def test_get_drafts_next_week(sched_client, db):
 def test_get_twice_keeps_edits(sched_client, db):
     add_sas(db, 21)
     first = sched_client.get(f"/api/schedule/{NEXT}").json()["slots"][0][0]
-    assert sched_client.delete(f"/api/schedule/{NEXT}/slots/0/{first}").status_code == 200
+    assert sched_client.delete(f"/api/schedule/{NEXT}/shifts/{first}?slot=0").status_code == 200
     assert len(sched_client.get(f"/api/schedule/{NEXT}").json()["slots"][0]) == 6
 
 
@@ -62,7 +62,7 @@ def test_past_week_read_only(sched_client, db):
     v = sched_client.get(f"/api/schedule/{PAST}").json()
     assert not v["editable"] and not v["exists"] and v["slots"] == [[]] * 90
     assert db.scalars(select(Schedule)).all() == []
-    r = sched_client.put(f"/api/schedule/{PAST}/slots/0/{u}")
+    r = sched_client.put(f"/api/schedule/{PAST}/shifts/{u}?slot=0")
     assert r.status_code == 422 and r.json()["detail"] == "Past weeks can't be changed"
 
 
@@ -76,7 +76,7 @@ def test_bad_week(sched_client, week, msg):
 def test_add_anyone(sched_client, db):
     u = make_user(db, "new@ttu.edu", "sa", name="Newbie")  # invited, no free hours: Ceasar can still add them
     sched_client.get(f"/api/schedule/{NEXT}")
-    v = sched_client.put(f"/api/schedule/{NEXT}/slots/5/{u.id}").json()
+    v = sched_client.put(f"/api/schedule/{NEXT}/shifts/{u.id}?slot=5").json()
     assert v["slots"][5] == [u.id]
     assert [s["hours"] for s in v["students"] if s["id"] == u.id] == [0.5]
 
@@ -84,25 +84,52 @@ def test_add_anyone(sched_client, db):
 def test_add_twice_remove_absent(sched_client, db):
     [u] = add_sas(db, 1, NONE)
     sched_client.get(f"/api/schedule/{NEXT}")
-    sched_client.put(f"/api/schedule/{NEXT}/slots/3/{u}")
-    assert sched_client.put(f"/api/schedule/{NEXT}/slots/3/{u}").status_code == 200
+    sched_client.put(f"/api/schedule/{NEXT}/shifts/{u}?slot=3")
+    assert sched_client.put(f"/api/schedule/{NEXT}/shifts/{u}?slot=3").status_code == 200
     assert len(db.scalars(select(Shift)).all()) == 1
-    assert sched_client.delete(f"/api/schedule/{NEXT}/slots/4/{u}").status_code == 200
+    assert sched_client.delete(f"/api/schedule/{NEXT}/shifts/{u}?slot=4").status_code == 200
+
+
+def block(slots) -> str:
+    return "&".join(f"slot={s}" for s in slots)
+
+
+def test_add_and_remove_a_block(sched_client, db):
+    a, b = add_sas(db, 2, NONE)
+    sched_client.get(f"/api/schedule/{NEXT}")
+    sched_client.put(f"/api/schedule/{NEXT}/shifts/{a}?slot=3")  # already on part of the block: kept, not an error
+    sched_client.put(f"/api/schedule/{NEXT}/shifts/{b}?slot=3")
+    v = sched_client.put(f"/api/schedule/{NEXT}/shifts/{a}?{block(range(2, 8))}").json()
+    assert [i for i, people in enumerate(v["slots"]) if a in people] == [2, 3, 4, 5, 6, 7]
+    assert [s["hours"] for s in v["students"] if s["id"] == a] == [3]
+    v = sched_client.delete(f"/api/schedule/{NEXT}/shifts/{a}?{block(range(3, 6))}").json()
+    assert [i for i, people in enumerate(v["slots"]) if a in people] == [2, 6, 7]
+    assert v["slots"][3] == [b]  # nobody else is touched
+
+
+def test_block_is_all_or_nothing(sched_client, db):
+    [u] = add_sas(db, 1, NONE)
+    sched_client.get(f"/api/schedule/{NEXT}")
+    for bad in ("slot=88&slot=89&slot=90", "slot=-1&slot=0"):
+        assert sched_client.put(f"/api/schedule/{NEXT}/shifts/{u}?{bad}").status_code == 422
+    assert sched_client.put(f"/api/schedule/{NEXT}/shifts/{u}").status_code == 422  # no slots at all
+    assert sched_client.put(f"/api/schedule/{NEXT}/shifts/{u}?slot=5&slot=5").status_code == 200  # a repeat counts once
+    assert [(s.slot, s.user_id) for s in db.scalars(select(Shift))] == [(5, u)]
 
 
 def test_bad_slot_and_user(sched_client, db):
     [u] = add_sas(db, 1)
     sched_client.get(f"/api/schedule/{NEXT}")
-    r = sched_client.put(f"/api/schedule/{NEXT}/slots/90/{u}")
+    r = sched_client.put(f"/api/schedule/{NEXT}/shifts/{u}?slot=90")
     assert r.status_code == 422 and r.json()["detail"] == "Slot must be 0 to 89"
     manager = db.scalar(select(User).where(User.role == "manager"))
-    r = sched_client.put(f"/api/schedule/{NEXT}/slots/0/{manager.id}")
+    r = sched_client.put(f"/api/schedule/{NEXT}/shifts/{manager.id}?slot=0")
     assert r.status_code == 404 and r.json()["detail"] == "No such student"
 
 
 def test_write_before_open(sched_client, db):
     [u] = add_sas(db, 1)
-    r = sched_client.put(f"/api/schedule/{NEXT}/slots/0/{u}")
+    r = sched_client.put(f"/api/schedule/{NEXT}/shifts/{u}?slot=0")
     assert r.status_code == 404 and r.json()["detail"] == "Open the week first"
 
 
@@ -110,7 +137,7 @@ def test_redraft_only_that_week(sched_client, db):
     [u] = add_sas(db, 1, NONE)
     for week in (THIS, NEXT):
         sched_client.get(f"/api/schedule/{week}")
-        sched_client.put(f"/api/schedule/{week}/slots/0/{u}")
+        sched_client.put(f"/api/schedule/{week}/shifts/{u}?slot=0")
     v = sched_client.post(f"/api/schedule/{NEXT}/redraft").json()
     assert v["slots"][0] == []  # not free, so the fresh draft doesn't have them
     assert sched_client.get(f"/api/schedule/{THIS}").json()["slots"][0] == [u]
@@ -123,7 +150,7 @@ def test_published_week_is_locked(sched_client, db):
     r = sched_client.post(f"/api/schedule/{NEXT}/redraft")
     assert r.status_code == 409 and r.json()["detail"] == "Unpublish first"
     for method in ("PUT", "DELETE"):
-        r = sched_client.request(method, f"/api/schedule/{NEXT}/slots/0/{u}")
+        r = sched_client.request(method, f"/api/schedule/{NEXT}/shifts/{u}?slot=0")
         assert r.status_code == 409 and r.json()["detail"] == "Unpublish first"
 
 
@@ -132,7 +159,7 @@ def test_unpublish_reopens_week(sched_client, db):
     sched_client.get(f"/api/schedule/{NEXT}")
     sched_client.post(f"/api/schedule/{NEXT}/publish")
     assert sched_client.post(f"/api/schedule/{NEXT}/unpublish").json()["published_at"] is None
-    assert sched_client.put(f"/api/schedule/{NEXT}/slots/0/{u}").json()["slots"][0] == [u]
+    assert sched_client.put(f"/api/schedule/{NEXT}/shifts/{u}?slot=0").json()["slots"][0] == [u]
     assert sched_client.post(f"/api/schedule/{NEXT}/redraft").status_code == 200
 
 
@@ -253,7 +280,7 @@ def publish_then_unpublish(sched_client, sent) -> None:
 def test_republish_texts_only_changed(sched_client, db, sent):
     ana, _ = signed_up(db, "ana", "8065550101"), signed_up(db, "bo", "8065550102")
     publish_then_unpublish(sched_client, sent)
-    sched_client.delete(f"/api/schedule/{NEXT}/slots/{slots_of(db, ana)[0]}/{ana}")
+    sched_client.delete(f"/api/schedule/{NEXT}/shifts/{ana}?slot={slots_of(db, ana)[0]}")
     v = sched_client.get(f"/api/schedule/{NEXT}").json()
     assert v["texts_on_publish"] == 1 and v["republish"] is True
     sched_client.post(f"/api/schedule/{NEXT}/publish")
@@ -272,7 +299,7 @@ def test_republish_texts_student_taken_off(sched_client, db, sent):
     ana = signed_up(db, "ana", "8065550101")
     publish_then_unpublish(sched_client, sent)
     for s in slots_of(db, ana):
-        sched_client.delete(f"/api/schedule/{NEXT}/slots/{s}/{ana}")
+        sched_client.delete(f"/api/schedule/{NEXT}/shifts/{ana}?slot={s}")
     sched_client.post(f"/api/schedule/{NEXT}/publish")
     assert sent == [("8065550101", CHANGED)]
 
@@ -280,7 +307,7 @@ def test_republish_texts_student_taken_off(sched_client, db, sent):
 def test_unpublish_twice_keeps_what_students_saw(sched_client, db, sent):
     ana = signed_up(db, "ana", "8065550101")
     publish_then_unpublish(sched_client, sent)
-    sched_client.delete(f"/api/schedule/{NEXT}/slots/{slots_of(db, ana)[0]}/{ana}")
+    sched_client.delete(f"/api/schedule/{NEXT}/shifts/{ana}?slot={slots_of(db, ana)[0]}")
     r = sched_client.post(f"/api/schedule/{NEXT}/unpublish")  # a stale tab: must not save the edit as "what they saw"
     assert r.status_code == 409 and r.json()["detail"] == "Not published"
     sched_client.post(f"/api/schedule/{NEXT}/publish")
@@ -338,7 +365,7 @@ def gap(sched_client, db, monkeypatch):
     add_sas(db, 21)
     slots = sched_client.get(f"/api/schedule/{NEXT}").json()["slots"]
     for s in range(2, 8):
-        sched_client.delete(f"/api/schedule/{NEXT}/slots/{s}/{slots[s][0]}")
+        sched_client.delete(f"/api/schedule/{NEXT}/shifts/{slots[s][0]}?slot={s}")
     people = {"bo": signed_up(db, "bo", "8065550111"), "cy": signed_up(db, "cy", "8065550112", "1" * 6 + "0" * 84),
               "dee": signed_up(db, "dee", "8065550113", NONE)}
     return people
